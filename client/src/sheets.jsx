@@ -1,28 +1,31 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { api } from './api.js';
 import { Photo, StatusChip, VehicleTag } from './components.jsx';
 import {
   STEPS, TEMPLATES, inr, num, fmt, days, at, toLocalInput, waLink, fillMessage, template, compressImage,
+  clashes, suggestedMessage,
 } from './util.js';
+
+const MSG_KINDS = ['confirm', 'pickup', 'ret', 'refund', 'review'];
 
 function Inspection({ title, x }) {
   if (!x) return null;
   return (
-    <>
-      <h3>{title}</h3>
-      <div className="card">
-        <dl className="kv">
-          <dt>Fuel</dt><dd>{x.fuel}</dd>
-          <dt>Odometer</dt><dd>{num(x.km)} km</dd>
-          {x.lic !== undefined && <><dt>Licence</dt><dd>{x.lic ? 'Checked' : 'Not checked'}{x.licNo ? ' · ' + x.licNo : ''}</dd></>}
-          {x.refund !== undefined && <><dt>Refunded</dt><dd>{inr(x.refund)}</dd></>}
-          {x.notes && <><dt>Notes</dt><dd>{x.notes}</dd></>}
-        </dl>
-        {x.photos?.length > 0 && <div className="thumbs">{x.photos.map((id) => <Photo key={id} id={id} />)}</div>}
-      </div>
-    </>
+    <div className="card">
+      <div className="name" style={{ marginBottom: 6 }}>{title}</div>
+      <dl className="kv">
+        <dt>Fuel</dt><dd>{x.fuel}</dd>
+        <dt>Odometer</dt><dd>{num(x.km)} km</dd>
+        {x.lic !== undefined && <><dt>Licence</dt><dd>{x.lic ? 'Checked' : 'Not checked'}{x.licNo ? ' · ' + x.licNo : ''}</dd></>}
+        {x.refund !== undefined && <><dt>Refunded</dt><dd>{inr(x.refund)}</dd></>}
+        {x.notes && <><dt>Notes</dt><dd>{x.notes}</dd></>}
+      </dl>
+      {x.photos?.length > 0 && <div className="thumbs">{x.photos.map((id) => <Photo key={id} id={id} />)}</div>}
+    </div>
   );
 }
+
+// ───────────── Booking detail ─────────────
 
 export function BookingSheet({ id, ctx }) {
   const b = ctx.data.bookings.find((x) => x.id === id);
@@ -31,16 +34,19 @@ export function BookingSheet({ id, ctx }) {
   const v = ctx.vehicle(b.vehicleId);
   const biz = ctx.data.business;
   const step = STEPS.findIndex((s) => s[0] === b.status);
+  const history = ctx.data.messages.filter((m) => m.bookingId === b.id);
+  const sent = new Set(history.map((m) => m.kind));
+  const suggest = suggestedMessage(b, sent);
   const msg = (kind) => fillMessage(biz, kind, { customer: c, vehicle: v, booking: b });
   const log = (kind) => ctx.run(() => api.post('/messages', { bookingId: b.id, kind }));
   const setStatus = (status, ok) => ctx.run(() => api.patch(`/bookings/${b.id}`, { status }), ok);
-  const history = ctx.data.messages.filter((m) => m.bookingId === b.id).slice().reverse();
   const d = days(b.startAt, b.endAt);
+  const open = !['closed', 'cancelled'].includes(b.status);
 
   const next = {
-    enquiry: <button className="btn p full" onClick={() => setStatus('confirmed', 'Confirmed. Send the confirmation message next.')}>Confirm booking</button>,
-    confirmed: <button className="btn p full" onClick={() => ctx.open({ type: 'check', id: b.id, kind: 'pick' })}>Start pickup checklist</button>,
-    picked: <button className="btn p full" onClick={() => ctx.open({ type: 'check', id: b.id, kind: 'ret' })}>Start return checklist</button>,
+    enquiry: <button className="btn p full" onClick={() => setStatus('confirmed', 'Booking confirmed')}>Confirm booking</button>,
+    confirmed: <button className="btn p full" onClick={() => ctx.open({ type: 'check', id: b.id, kind: 'pick' })}>Hand over · pickup checklist</button>,
+    picked: <button className="btn p full" onClick={() => ctx.open({ type: 'check', id: b.id, kind: 'ret' })}>Vehicle back · return checklist</button>,
     returned: (
       <a className="btn p full" target="_blank" rel="noopener noreferrer" href={waLink(c.phone, msg('review'))}
         onClick={() => ctx.run(async () => {
@@ -54,51 +60,261 @@ export function BookingSheet({ id, ctx }) {
 
   return (
     <>
-      <p className="sub">+{c.phone} · {c.source}</p>
+      <div className="contact">
+        <span className="meta">+{c.phone} · {c.source}</span>
+        <a className="btn sm" href={`tel:+${c.phone}`}>Call</a>
+        <a className="btn wa sm" target="_blank" rel="noopener noreferrer" href={waLink(c.phone)}>Chat</a>
+      </div>
+
       {b.status === 'cancelled' ? <StatusChip status="cancelled" /> : (
         <>
           <div className="steps">{STEPS.map((s, j) => <i key={s[0]} className={j <= step ? 'on' : ''} />)}</div>
-          <div className="stepl">{STEPS.map((s) => <span key={s[0]}>{s[1]}</span>)}</div>
+          <div className="stepl">{STEPS.map((s, j) => <span key={s[0]} className={j === step ? 'cur' : ''}>{s[1]}</span>)}</div>
         </>
       )}
+
       <div className="card" style={{ marginTop: 14 }}>
-        <VehicleTag vehicle={v} style={{ margin: '0 0 8px' }} />
+        <div className="row" style={{ alignItems: 'center', marginBottom: 8 }}>
+          <VehicleTag vehicle={v} style={{ margin: 0 }} />
+          {open && <button className="linkbtn" style={{ marginLeft: 'auto', padding: 0, minHeight: 32 }} onClick={() => ctx.open({ type: 'edit', id: b.id })}>Edit</button>}
+        </div>
         <dl className="kv">
           <dt>Pickup</dt><dd>{fmt(b.startAt)}</dd>
           <dt>Return</dt><dd>{fmt(b.endAt)}</dd>
-          <dt>Where</dt><dd>{b.pickupPoint}</dd>
+          <dt>Where</dt><dd>{b.pickupPoint || '—'}</dd>
           <dt>Amount</dt><dd>{inr(b.amount)} · {d} day{d > 1 ? 's' : ''}</dd>
           <dt>Deposit</dt><dd>{inr(b.deposit)}</dd>
         </dl>
       </div>
+
       {next}
 
-      <h3>Send on WhatsApp</h3>
-      <div className="btns" style={{ marginTop: 0 }}>
-        {['confirm', 'pickup', 'ret', 'refund', 'review'].map((k) => (
-          <a key={k} className="btn wa sm" target="_blank" rel="noopener noreferrer" href={waLink(c.phone, msg(k))} onClick={() => log(k)}>
-            {TEMPLATES[k][0]}
-          </a>
-        ))}
-      </div>
-      <p className="meta">Opens WhatsApp with the message ready. You tap send.</p>
+      {suggest && (
+        <a className="suggest" target="_blank" rel="noopener noreferrer" href={waLink(c.phone, msg(suggest))} onClick={() => log(suggest)}>
+          <span><b>Send: {TEMPLATES[suggest][0]}</b><small>Opens WhatsApp with the message ready</small></span>
+          <span aria-hidden="true">→</span>
+        </a>
+      )}
 
-      <Inspection title="Pickup check" x={b.pick} />
-      <Inspection title="Return check" x={b.ret} />
-
-      <h3>Activity</h3>
-      {history.length ? (
-        <ul className="log">{history.map((m) => <li key={m.id}>{TEMPLATES[m.kind]?.[0] || m.kind} sent · {fmt(m.sentAt)}</li>)}</ul>
-      ) : <p className="meta">No messages yet</p>}
-
-      {!['closed', 'cancelled'].includes(b.status) && (
-        <div className="btns">
-          <button className="btn sm" onClick={async () => { if (await setStatus('cancelled', 'Booking cancelled')) ctx.close(); }}>Cancel booking</button>
+      <details className="more">
+        <summary>Other WhatsApp messages</summary>
+        <div className="btns" style={{ marginTop: 10 }}>
+          {MSG_KINDS.map((k) => (
+            <a key={k} className="btn sm" target="_blank" rel="noopener noreferrer" href={waLink(c.phone, msg(k))} onClick={() => log(k)}>
+              {sent.has(k) ? '✓ ' : ''}{TEMPLATES[k][0]}
+            </a>
+          ))}
         </div>
+      </details>
+
+      {(b.pick || b.ret) && (
+        <details className="more">
+          <summary>Pickup &amp; return checks</summary>
+          <div style={{ marginTop: 10 }}>
+            <Inspection title="At pickup" x={b.pick} />
+            <Inspection title="At return" x={b.ret} />
+          </div>
+        </details>
+      )}
+
+      <details className="more">
+        <summary>Message history ({history.length})</summary>
+        {history.length ? (
+          <ul className="log" style={{ marginTop: 10 }}>{history.slice().reverse().map((m) => <li key={m.id}>{TEMPLATES[m.kind]?.[0] || m.kind} · {fmt(m.sentAt)}</li>)}</ul>
+        ) : <p className="meta">No messages yet</p>}
+      </details>
+
+      {open && (
+        <button className="linkbtn danger" onClick={async () => { if (await setStatus('cancelled', 'Booking cancelled')) ctx.close(); }}>
+          Cancel this booking
+        </button>
       )}
     </>
   );
 }
+
+// ───────────── Vehicle picker with availability ─────────────
+
+function VehicleSelect({ ctx, value, onChange, startAt, endAt, exceptId }) {
+  const list = useMemo(() => ctx.data.vehicles.filter((v) => v.active !== false || v.id === value), [ctx.data.vehicles, value]);
+  const busy = useMemo(() => {
+    const m = new Map();
+    if (startAt && endAt && new Date(endAt) > new Date(startAt)) {
+      for (const v of list) {
+        const cl = clashes(ctx.data.bookings, v.id, startAt, endAt, exceptId);
+        if (cl.length) m.set(v.id, cl[0]);
+      }
+    }
+    return m;
+  }, [list, startAt, endAt, exceptId, ctx.data.bookings]);
+  const clash = busy.get(value);
+  return (
+    <>
+      <select id="vh" name="vehicleId" value={value} onChange={(e) => onChange(e.target.value)}>
+        {list.map((v) => (
+          <option key={v.id} value={v.id}>{v.name} · {inr(v.dailyRate)}/day{busy.has(v.id) ? ' — booked' : ''}</option>
+        ))}
+      </select>
+      {clash && <p className="warn">Already booked by {ctx.customer(clash.customerId).name} ({fmt(clash.startAt)} – {fmt(clash.endAt)}). Pick another vehicle or change the dates.</p>}
+    </>
+  );
+}
+
+function DateRange({ startAt, endAt, setStart, setEnd }) {
+  return (
+    <div className="two">
+      <div><label htmlFor="st">Pickup</label><input id="st" name="startAt" type="datetime-local" value={startAt} onChange={(e) => setStart(e.target.value)} required /></div>
+      <div><label htmlFor="en">Return</label><input id="en" name="endAt" type="datetime-local" value={endAt} onChange={(e) => setEnd(e.target.value)} required /></div>
+    </div>
+  );
+}
+
+// ───────────── New booking ─────────────
+
+export function NewBooking({ ctx }) {
+  const { customers } = ctx.data;
+  const fleet = ctx.data.vehicles.filter((v) => v.active !== false);
+  const [mode, setMode] = useState('new');
+  const [cid, setCid] = useState(customers[0]?.id || '');
+  const [vid, setVid] = useState(fleet[0]?.id || '');
+  const [startAt, setStart] = useState(toLocalInput(at(1, 10)));
+  const [endAt, setEnd] = useState(toLocalInput(at(3, 10)));
+  const [busy, setBusy] = useState(false);
+  const v = fleet.find((x) => x.id === vid);
+  const valid = new Date(endAt) > new Date(startAt);
+  const n = valid ? days(startAt, endAt) : 0;
+  const auto = v ? n * v.dailyRate : 0;
+
+  async function submit(e) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.currentTarget));
+    if (!valid) { ctx.toast('Return must be after pickup'); return; }
+    const body = {
+      vehicleId: vid,
+      startAt: new Date(startAt).toISOString(),
+      endAt: new Date(endAt).toISOString(),
+      pickupPoint: d.pickupPoint,
+      amount: d.amount ? Number(d.amount) : undefined,
+      deposit: Number(d.deposit || 0),
+      status: d.status,
+    };
+    if (mode === 'new') body.newCustomer = { name: d.name, phone: d.phone, source: d.source, marketingOptIn: !!d.optin };
+    else body.customerId = cid;
+    setBusy(true);
+    let created;
+    const ok = await ctx.run(async () => { created = await api.post('/bookings', body); }, 'Booking saved');
+    setBusy(false);
+    if (ok) ctx.open({ type: 'booking', id: created.id });
+  }
+
+  if (!fleet.length) {
+    return (
+      <>
+        <p className="meta">Add at least one vehicle before creating a booking.</p>
+        <div className="btns"><button className="btn p" onClick={() => ctx.open({ type: 'vehicle' })}>Add vehicle</button></div>
+      </>
+    );
+  }
+
+  return (
+    <form onSubmit={submit}>
+      {customers.length > 0 && (
+        <div className="seg" role="tablist" aria-label="Customer">
+          <button type="button" role="tab" aria-selected={mode === 'new'} className={mode === 'new' ? 'on' : ''} onClick={() => setMode('new')}>New customer</button>
+          <button type="button" role="tab" aria-selected={mode === 'old'} className={mode === 'old' ? 'on' : ''} onClick={() => setMode('old')}>Existing</button>
+        </div>
+      )}
+      {mode === 'new' ? (
+        <div className="two">
+          <div><label htmlFor="cn">Name</label><input id="cn" name="name" required autoComplete="off" /></div>
+          <div><label htmlFor="cp">WhatsApp number</label><input id="cp" name="phone" inputMode="tel" required placeholder="98XXXXXXXX" autoComplete="off" /></div>
+        </div>
+      ) : (
+        <>
+          <label htmlFor="cs">Customer</label>
+          <select id="cs" value={cid} onChange={(e) => setCid(e.target.value)}>
+            {customers.map((c) => <option key={c.id} value={c.id}>{c.name} · +{c.phone}</option>)}
+          </select>
+        </>
+      )}
+
+      <DateRange startAt={startAt} endAt={endAt} setStart={setStart} setEnd={setEnd} />
+      <label htmlFor="vh">Vehicle</label>
+      <VehicleSelect ctx={ctx} value={vid} onChange={setVid} startAt={startAt} endAt={endAt} />
+      <label htmlFor="pk">Pickup point</label>
+      <input id="pk" name="pickupPoint" defaultValue="Shop" required />
+      {v && valid && (
+        <p className="meta" style={{ margin: '10px 0 0' }}>
+          Amount <b>{inr(auto)}</b> · {inr(v.dailyRate)} × {n} day{n > 1 ? 's' : ''}
+        </p>
+      )}
+
+      <details className="more">
+        <summary>More options (amount, deposit, status, source)</summary>
+        <div className="two">
+          <div><label htmlFor="am">Amount (₹)</label><input id="am" name="amount" type="number" inputMode="numeric" min="0" placeholder={String(auto)} /></div>
+          <div><label htmlFor="dp">Deposit (₹)</label><input id="dp" name="deposit" type="number" inputMode="numeric" min="0" defaultValue="3000" /></div>
+        </div>
+        <label htmlFor="ss">Status</label>
+        <select id="ss" name="status" defaultValue="confirmed"><option value="confirmed">Confirmed</option><option value="enquiry">Enquiry (not confirmed yet)</option></select>
+        {mode === 'new' && (
+          <>
+            <label htmlFor="src">Found you through</label>
+            <select id="src" name="source" defaultValue="google">
+              <option value="google">Google listing</option><option value="qr">QR code</option><option value="repeat">Repeat customer</option>
+              <option value="justdial">Justdial</option><option value="walkin">Walk-in</option><option value="other">Other</option>
+            </select>
+            <label className="check" style={{ marginTop: 12 }}><input type="checkbox" name="optin" defaultChecked /> Agreed to receive offers</label>
+          </>
+        )}
+      </details>
+
+      <div className="btns"><button className="btn p full" disabled={busy}>{busy ? 'Saving…' : 'Save booking'}</button></div>
+    </form>
+  );
+}
+
+// ───────────── Edit booking ─────────────
+
+export function EditBooking({ id, ctx }) {
+  const b = ctx.data.bookings.find((x) => x.id === id);
+  const [vid, setVid] = useState(b?.vehicleId || '');
+  const [startAt, setStart] = useState(b ? toLocalInput(b.startAt) : '');
+  const [endAt, setEnd] = useState(b ? toLocalInput(b.endAt) : '');
+  if (!b) return null;
+
+  async function submit(e) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.currentTarget));
+    if (new Date(endAt) <= new Date(startAt)) { ctx.toast('Return must be after pickup'); return; }
+    const ok = await ctx.run(() => api.patch(`/bookings/${b.id}`, {
+      vehicleId: vid, startAt: new Date(startAt).toISOString(), endAt: new Date(endAt).toISOString(),
+      pickupPoint: d.pickupPoint, amount: Number(d.amount || 0), deposit: Number(d.deposit || 0),
+    }), 'Booking updated');
+    if (ok) ctx.open({ type: 'booking', id: b.id });
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <p className="sub">{ctx.customer(b.customerId).name}</p>
+      <DateRange startAt={startAt} endAt={endAt} setStart={setStart} setEnd={setEnd} />
+      <label htmlFor="vh">Vehicle</label>
+      <VehicleSelect ctx={ctx} value={vid} onChange={setVid} startAt={startAt} endAt={endAt} exceptId={b.id} />
+      <label htmlFor="pk">Pickup point</label>
+      <input id="pk" name="pickupPoint" defaultValue={b.pickupPoint} />
+      <div className="two">
+        <div><label htmlFor="am">Amount (₹)</label><input id="am" name="amount" type="number" inputMode="numeric" min="0" defaultValue={b.amount} /></div>
+        <div><label htmlFor="dp">Deposit (₹)</label><input id="dp" name="deposit" type="number" inputMode="numeric" min="0" defaultValue={b.deposit} /></div>
+      </div>
+      <div className="btns">
+        <button className="btn p full">Save changes</button>
+        <button type="button" className="btn full" onClick={() => ctx.open({ type: 'booking', id: b.id })}>Back</button>
+      </div>
+    </form>
+  );
+}
+
+// ───────────── Pickup / return checklist ─────────────
 
 const FUEL = ['Full', '3/4', '1/2', '1/4', 'Reserve'];
 
@@ -111,6 +327,7 @@ export function Checklist({ id, kind, ctx }) {
 
   async function onFiles(e) {
     const files = [...e.target.files].slice(0, 4);
+    if (!files.length) return;
     ctx.toast('Processing photos…');
     const out = [];
     for (const f of files) {
@@ -118,6 +335,7 @@ export function Checklist({ id, kind, ctx }) {
       if (blob) out.push({ blob, url: URL.createObjectURL(blob) });
     }
     setPhotos((prev) => [...prev, ...out].slice(-4));
+    e.target.value = '';
   }
 
   async function submit(e) {
@@ -133,7 +351,7 @@ export function Checklist({ id, kind, ctx }) {
       } else {
         await api.patch(`/bookings/${b.id}`, { status: 'returned', ret: { ...rec, refund: Number(d.refund || 0) } });
       }
-    }, kind === 'pick' ? 'Keys handed over. Trip started.' : 'Return saved. Send the deposit message, then ask for a review.');
+    }, kind === 'pick' ? 'Keys handed over. Trip started.' : 'Return saved');
     setBusy(false);
     if (ok) {
       photos.forEach((ph) => URL.revokeObjectURL(ph.url));
@@ -151,14 +369,14 @@ export function Checklist({ id, kind, ctx }) {
         </div>
       )}
       <div className="two">
-        <div><label htmlFor="fu">Fuel level</label><select id="fu" name="fuel">{FUEL.map((f) => <option key={f}>{f}</option>)}</select></div>
+        <div><label htmlFor="fu">Fuel level</label><select id="fu" name="fuel" defaultValue={kind === 'ret' && p ? p.fuel : 'Full'}>{FUEL.map((f) => <option key={f}>{f}</option>)}</select></div>
         <div><label htmlFor="km">Odometer (km)</label><input id="km" name="km" type="number" inputMode="numeric" required min={kind === 'ret' && p ? p.km : 0} /></div>
       </div>
       {kind === 'pick' ? (
         <>
           <label className="check" style={{ marginTop: 14 }}><input type="checkbox" name="lic" required /> Original driving licence checked</label>
-          <label htmlFor="ln">Licence number</label>
-          <input id="ln" name="licNo" autoComplete="off" placeholder="As printed on the licence" />
+          <label htmlFor="ln">Licence number (optional)</label>
+          <input id="ln" name="licNo" autoComplete="off" />
         </>
       ) : (
         <>
@@ -166,11 +384,16 @@ export function Checklist({ id, kind, ctx }) {
           <input id="rf" name="refund" type="number" inputMode="numeric" defaultValue={b.deposit} required min="0" />
         </>
       )}
-      <label htmlFor="nt">{kind === 'pick' ? 'Existing scratches or dents' : 'Damage, cleaning or missing items'}</label>
-      <textarea id="nt" name="notes" />
-      <label htmlFor="ph">Photos (front, back, both sides)</label>
-      <input id="ph" type="file" accept="image/*" multiple onChange={onFiles} />
-      <div className="thumbs">{photos.map((ph) => <img key={ph.url} src={ph.url} alt="Photo preview" />)}</div>
+      <label htmlFor="ph" className="photo-drop">
+        <span><b>Add photos</b><small>Front, back and both sides · up to 4</small></span>
+        <span aria-hidden="true">+</span>
+      </label>
+      <input id="ph" type="file" accept="image/*" multiple onChange={onFiles} className="sr" />
+      {photos.length > 0 && <div className="thumbs">{photos.map((ph) => <img key={ph.url} src={ph.url} alt="Photo preview" />)}</div>}
+      <details className="more">
+        <summary>{kind === 'pick' ? 'Note existing scratches or dents' : 'Note damage, cleaning or missing items'}</summary>
+        <textarea id="nt" name="notes" aria-label="Notes" style={{ marginTop: 10 }} />
+      </details>
       <div className="btns">
         <button className="btn p full" disabled={busy}>{busy ? 'Saving…' : kind === 'pick' ? 'Save & hand over keys' : 'Save return'}</button>
       </div>
@@ -178,102 +401,41 @@ export function Checklist({ id, kind, ctx }) {
   );
 }
 
-export function NewBooking({ ctx }) {
-  const { vehicles, customers } = ctx.data;
-  const [cid, setCid] = useState('new');
-  const [busy, setBusy] = useState(false);
+// ───────────── Vehicles ─────────────
 
+export function VehicleForm({ id, ctx }) {
+  const v = id ? ctx.data.vehicles.find((x) => x.id === id) : null;
+  const [confirmRemove, setConfirmRemove] = useState(false);
   async function submit(e) {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.currentTarget));
-    const body = {
-      vehicleId: d.vehicleId,
-      startAt: new Date(d.startAt).toISOString(),
-      endAt: new Date(d.endAt).toISOString(),
-      pickupPoint: d.pickupPoint,
-      amount: d.amount ? Number(d.amount) : undefined,
-      deposit: Number(d.deposit || 0),
-      status: d.status,
-    };
-    if (cid === 'new') body.newCustomer = { name: d.name, phone: d.phone, source: d.source, marketingOptIn: !!d.optin };
-    else body.customerId = cid;
-    setBusy(true);
-    let created;
-    const ok = await ctx.run(async () => { created = await api.post('/bookings', body); }, 'Booking saved');
-    setBusy(false);
-    if (ok) ctx.open({ type: 'booking', id: created.id });
+    const body = { ...d, dailyRate: Number(d.dailyRate) };
+    const ok = await ctx.run(() => (v ? api.patch(`/vehicles/${v.id}`, body) : api.post('/vehicles', body)), v ? 'Vehicle updated' : 'Vehicle added');
+    if (ok) ctx.close();
   }
-
-  if (!vehicles.length) {
-    return (
-      <>
-        <p className="meta">Add at least one vehicle before creating a booking.</p>
-        <div className="btns"><button className="btn p" onClick={() => ctx.open({ type: 'vehicle' })}>Add vehicle</button></div>
-      </>
-    );
+  async function remove() {
+    if (!confirmRemove) { setConfirmRemove(true); return; }
+    if (await ctx.run(() => api.patch(`/vehicles/${v.id}`, { active: false }), 'Vehicle removed from fleet')) ctx.close();
   }
-
   return (
     <form onSubmit={submit}>
-      <label htmlFor="cs">Customer</label>
-      <select id="cs" value={cid} onChange={(e) => setCid(e.target.value)}>
-        <option value="new">+ New customer</option>
-        {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-      </select>
-      {cid === 'new' && (
-        <>
-          <div className="two">
-            <div><label htmlFor="cn">Name</label><input id="cn" name="name" required /></div>
-            <div><label htmlFor="cp">WhatsApp number</label><input id="cp" name="phone" inputMode="tel" required placeholder="98XXXXXXXX" /></div>
-          </div>
-          <label htmlFor="src">Found you through</label>
-          <select id="src" name="source">
-            <option value="google">Google listing</option>
-            <option value="qr">QR code</option>
-            <option value="repeat">Repeat customer</option>
-            <option value="justdial">Justdial</option>
-            <option value="walkin">Walk-in</option>
-          </select>
-          <label className="check" style={{ marginTop: 12 }}><input type="checkbox" name="optin" defaultChecked /> Agreed to receive offers</label>
-        </>
+      <label htmlFor="vn">Model</label><input id="vn" name="name" required placeholder="Maruti Swift" defaultValue={v?.name} />
+      <label htmlFor="vr">Registration</label><input id="vr" name="regNo" required placeholder="GA-04-X-0000" defaultValue={v?.regNo} />
+      <div className="two">
+        <div><label htmlFor="vt">Type</label><select id="vt" name="type" defaultValue={v?.type || 'car'}><option value="car">Car</option><option value="bike">Bike / scooter</option></select></div>
+        <div><label htmlFor="vrate">Daily rate (₹)</label><input id="vrate" name="dailyRate" type="number" inputMode="numeric" min="0" required defaultValue={v?.dailyRate} /></div>
+      </div>
+      <div className="btns"><button className="btn p full">{v ? 'Save changes' : 'Add vehicle'}</button></div>
+      {v && (
+        <button type="button" className="linkbtn danger" onClick={remove}>
+          {confirmRemove ? 'Tap again to remove from fleet' : 'Remove from fleet'}
+        </button>
       )}
-      <label htmlFor="vh">Vehicle</label>
-      <select id="vh" name="vehicleId">{vehicles.map((v) => <option key={v.id} value={v.id}>{v.name} · {inr(v.dailyRate)}/day</option>)}</select>
-      <div className="two">
-        <div><label htmlFor="st">Pickup</label><input id="st" name="startAt" type="datetime-local" defaultValue={toLocalInput(at(1, 10))} required /></div>
-        <div><label htmlFor="en">Return</label><input id="en" name="endAt" type="datetime-local" defaultValue={toLocalInput(at(3, 10))} required /></div>
-      </div>
-      <label htmlFor="pk">Pickup point</label>
-      <input id="pk" name="pickupPoint" defaultValue="Shop" required />
-      <div className="two">
-        <div><label htmlFor="am">Amount (₹)</label><input id="am" name="amount" type="number" inputMode="numeric" min="0" placeholder="Auto from daily rate" /></div>
-        <div><label htmlFor="dp">Deposit (₹)</label><input id="dp" name="deposit" type="number" inputMode="numeric" min="0" defaultValue="3000" /></div>
-      </div>
-      <label htmlFor="ss">Status</label>
-      <select id="ss" name="status"><option value="enquiry">Enquiry (not confirmed)</option><option value="confirmed">Confirmed</option></select>
-      <div className="btns"><button className="btn p full" disabled={busy}>{busy ? 'Saving…' : 'Save booking'}</button></div>
     </form>
   );
 }
 
-export function AddVehicle({ ctx }) {
-  async function submit(e) {
-    e.preventDefault();
-    const d = Object.fromEntries(new FormData(e.currentTarget));
-    if (await ctx.run(() => api.post('/vehicles', { ...d, dailyRate: Number(d.dailyRate) }), 'Vehicle added')) ctx.close();
-  }
-  return (
-    <form onSubmit={submit}>
-      <label htmlFor="vn">Model</label><input id="vn" name="name" required placeholder="Maruti Swift" />
-      <label htmlFor="vr">Registration</label><input id="vr" name="regNo" required placeholder="GA-04-X-0000" />
-      <div className="two">
-        <div><label htmlFor="vt">Type</label><select id="vt" name="type"><option value="car">Car</option><option value="bike">Bike / scooter</option></select></div>
-        <div><label htmlFor="vrate">Daily rate (₹)</label><input id="vrate" name="dailyRate" type="number" inputMode="numeric" min="0" required /></div>
-      </div>
-      <div className="btns"><button className="btn p full">Add vehicle</button></div>
-    </form>
-  );
-}
+// ───────────── Settings ─────────────
 
 export function Settings({ ctx, onLogout }) {
   const biz = ctx.data.business;
@@ -290,20 +452,21 @@ export function Settings({ ctx, onLogout }) {
         <label htmlFor="bn">Business name</label><input id="bn" name="name" defaultValue={biz.name} required />
         <label htmlFor="ba">Area</label><input id="ba" name="area" defaultValue={biz.area} />
         <label htmlFor="bp">Business WhatsApp number</label><input id="bp" name="waPhone" inputMode="tel" defaultValue={biz.waPhone} required />
-        <label htmlFor="pid">Google review link or Place ID</label><input id="pid" name="placeId" defaultValue={biz.placeId} placeholder="https://g.page/r/…/review or ChIJ…" autoComplete="off" />
-        <p className="meta">Easiest: on your Business Profile tap Ask for reviews (or Get more reviews), copy the link and paste it here. Or use Google's Place ID Finder: <a className="link" target="_blank" rel="noopener noreferrer" href="https://developers.google.com/maps/documentation/places/web-service/place-id">developers.google.com › place-id</a></p>
-        <h3>Message templates</h3>
-        <p className="meta">Use {'{name} {vehicle} {start} {end} {pickup} {deposit} {refund} {review_link} {business}'}</p>
-        {Object.keys(TEMPLATES).map((k) => (
-          <div key={k}>
-            <label htmlFor={'t-' + k}>{TEMPLATES[k][0]}</label>
-            <textarea id={'t-' + k} name={'t-' + k} defaultValue={template(biz, k)} />
-          </div>
-        ))}
+        <label htmlFor="pid">Google review link or Place ID</label><input id="pid" name="placeId" defaultValue={biz.placeId} placeholder="https://g.page/r/…/review" autoComplete="off" />
+        <p className="meta">On your Business Profile tap <b>Ask for reviews</b>, copy the link and paste it here.</p>
+        <details className="more">
+          <summary>WhatsApp message wording</summary>
+          <p className="meta">You can use {'{name} {vehicle} {start} {end} {pickup} {deposit} {refund} {review_link} {business}'}</p>
+          {Object.keys(TEMPLATES).map((k) => (
+            <div key={k}>
+              <label htmlFor={'t-' + k}>{TEMPLATES[k][0]}</label>
+              <textarea id={'t-' + k} name={'t-' + k} defaultValue={template(biz, k)} />
+            </div>
+          ))}
+        </details>
         <div className="btns"><button className="btn p full">Save settings</button></div>
       </form>
-      <h3>Account</h3>
-      <div className="btns"><button className="btn sm" onClick={onLogout}>Log out</button></div>
+      <button className="linkbtn" onClick={onLogout}>Log out</button>
     </>
   );
 }

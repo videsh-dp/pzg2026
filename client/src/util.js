@@ -75,3 +75,30 @@ export function compressImage(file, maxSide = 480, quality = 0.6) {
     img.src = url;
   });
 }
+
+// Do two bookings' time ranges overlap?
+export const overlaps = (aStart, aEnd, bStart, bEnd) => new Date(aStart) < new Date(bEnd) && new Date(bStart) < new Date(aEnd);
+
+// Bookings that hold a vehicle during a time range (ignores closed/cancelled and the booking being edited).
+export function clashes(bookings, vehicleId, startAt, endAt, exceptId) {
+  return bookings.filter((b) => b.vehicleId === vehicleId && b.id !== exceptId
+    && ['enquiry', 'confirmed', 'picked'].includes(b.status)
+    && overlaps(b.startAt, b.endAt, startAt, endAt));
+}
+
+// Which WhatsApp message makes sense next for this booking, if any.
+export function suggestedMessage(b, sent) {
+  const hoursTo = (d) => (new Date(d) - Date.now()) / 36e5;
+  if (b.status === 'confirmed') {
+    if (!sent.has('confirm')) return 'confirm';
+    if (hoursTo(b.startAt) < 36 && !sent.has('pickup')) return 'pickup';
+  }
+  if (b.status === 'picked' && hoursTo(b.endAt) < 24 && !sent.has('ret')) return 'ret';
+  if (b.status === 'returned' && !sent.has('refund') && (b.ret?.refund ?? 0) > 0) return 'refund';
+  return null;
+}
+
+export const matches = (q, ...fields) => {
+  const s = q.trim().toLowerCase();
+  return !s || fields.some((f) => String(f || '').toLowerCase().includes(s));
+};

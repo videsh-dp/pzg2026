@@ -51,12 +51,14 @@ Open **http://localhost:5173**
 ## What to test
 
 1. **Today**: pickups, returns due, overdue returns, customers waiting for a review request
-2. **+ (new booking)**: new or existing customer, vehicle, dates. The amount is worked out from the daily rate if left empty
+2. **+ (new booking)**: new or existing customer, dates, vehicle (warns if it's already booked), pickup point. The amount is worked out from the daily rate. Deposit, status and source are under "More options"
+   - Open a booking → **Edit** to change dates, vehicle, amount or deposit
 3. **Booking → Confirm → Pickup checklist**: fuel, km, licence checked, photos (compressed in the browser and stored privately in MongoDB)
 4. **Return checklist**: compare against pickup readings, deposit refund
 5. **Ask for Google review & close**: opens WhatsApp with the message ready
-6. **WhatsApp buttons**: every tap is logged in the booking's Activity
-7. **Reviews tab**: weekly review count, review link + QR (add a Google Place ID in Settings), WhatsApp-chat link + QR for the Google listing
+6. **Suggested message** on each booking (confirmation → pickup reminder → return reminder → deposit refunded). Other messages are under "Other WhatsApp messages". Every tap is logged in the message history
+   - **Fleet**: tap a vehicle to edit its rate or remove it · **Search** in Bookings and Customers
+7. **Reviews tab**: weekly review count, review QR (paste your Google review link in Settings), WhatsApp-chat link + QR for the Google listing
 8. **Settings**: business details and editable message templates
 
 ## Production-style run (one process)

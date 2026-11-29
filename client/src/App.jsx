@@ -3,7 +3,7 @@ import { api, getToken, setToken } from './api.js';
 import { Auth, Setup } from './Auth.jsx';
 import { Icon, Sheet } from './components.jsx';
 import { Today, Bookings, Fleet, Customers, Reviews } from './screens.jsx';
-import { BookingSheet, Checklist, NewBooking, AddVehicle, Settings } from './sheets.jsx';
+import { BookingSheet, Checklist, NewBooking, EditBooking, VehicleForm, Settings } from './sheets.jsx';
 
 const TABS = [['today', 'Today'], ['bookings', 'Bookings'], ['fleet', 'Fleet'], ['customers', 'Customers'], ['reviews', 'Reviews']];
 
@@ -11,7 +11,7 @@ export default function App() {
   const [phase, setPhase] = useState(getToken() ? 'loading' : 'auth'); // auth | loading | setup | ready
   const [data, setData] = useState(null);
   const [tab, setTab] = useState('today');
-  const [sheet, setSheet] = useState(null); // { type: 'booking'|'check'|'new'|'vehicle'|'settings', id?, kind? }
+  const [sheet, setSheet] = useState(null); // { type: 'booking'|'check'|'new'|'edit'|'vehicle'|'settings', id?, kind? }
   const [toastMsg, setToastMsg] = useState('');
   const toastTimer = useRef(null);
 
@@ -87,7 +87,8 @@ export default function App() {
     booking: () => ctx.customer(data.bookings.find((b) => b.id === sheet.id)?.customerId).name,
     check: () => (sheet.kind === 'pick' ? 'Pickup checklist' : 'Return checklist'),
     new: () => 'New booking',
-    vehicle: () => 'Add vehicle',
+    edit: () => 'Edit booking',
+    vehicle: () => (sheet.id ? 'Edit vehicle' : 'Add vehicle'),
     settings: () => 'Settings',
   };
 
@@ -125,7 +126,8 @@ export default function App() {
           {sheet.type === 'booking' && <BookingSheet id={sheet.id} ctx={ctx} />}
           {sheet.type === 'check' && <Checklist id={sheet.id} kind={sheet.kind} ctx={ctx} />}
           {sheet.type === 'new' && <NewBooking ctx={ctx} />}
-          {sheet.type === 'vehicle' && <AddVehicle ctx={ctx} />}
+          {sheet.type === 'edit' && <EditBooking id={sheet.id} ctx={ctx} />}
+          {sheet.type === 'vehicle' && <VehicleForm id={sheet.id} ctx={ctx} />}
           {sheet.type === 'settings' && <Settings ctx={ctx} onLogout={logout} />}
         </Sheet>
       )}

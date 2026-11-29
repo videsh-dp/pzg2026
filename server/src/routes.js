@@ -73,7 +73,7 @@ r.get('/data', ...auth, async (req, res) => {
   const businessId = req.business._id;
   const since = new Date(Date.now() - 400 * 864e5);
   const [vehicles, customers, bookings, messages, reviews] = await Promise.all([
-    Vehicle.find({ businessId, active: true }).sort({ type: 1, name: 1 }),
+    Vehicle.find({ businessId }).sort({ type: 1, name: 1 }), // includes removed ones so old bookings still show them
     Customer.find({ businessId }).sort({ name: 1 }),
     Booking.find({ businessId, startAt: { $gte: since } }).sort({ startAt: 1 }),
     Message.find({ businessId, sentAt: { $gte: since } }).sort({ sentAt: 1 }),
@@ -136,7 +136,7 @@ r.post('/bookings', ...auth, async (req, res) => {
     ? await upsertCustomer(businessId, b.newCustomer)
     : await Customer.findOne({ _id: b.customerId, businessId });
   if (!customer) throw httpError(400, 'Choose a customer');
-  const vehicle = await Vehicle.findOne({ _id: b.vehicleId, businessId });
+  const vehicle = await Vehicle.findOne({ _id: b.vehicleId, businessId, active: true });
   if (!vehicle) throw httpError(400, 'Choose a vehicle');
   const startAt = new Date(b.startAt);
   const endAt = new Date(b.endAt);
@@ -154,8 +154,14 @@ r.post('/bookings', ...auth, async (req, res) => {
 r.patch('/bookings/:id', ...auth, async (req, res) => {
   const booking = await Booking.findOne({ _id: req.params.id, businessId: req.business._id });
   if (!booking) throw httpError(404, 'Booking not found');
-  const up = pick(req.body, ['status', 'pickupPoint', 'amount', 'deposit', 'pick', 'ret', 'startAt', 'endAt']);
+  const up = pick(req.body, ['status', 'pickupPoint', 'amount', 'deposit', 'pick', 'ret', 'startAt', 'endAt', 'vehicleId']);
   if (up.status && !BOOKING_STATUSES.includes(up.status)) throw httpError(400, 'Unknown status');
+  if (up.vehicleId && !(await Vehicle.exists({ _id: up.vehicleId, businessId: req.business._id, active: true }))) {
+    throw httpError(400, 'Choose a vehicle from your fleet');
+  }
+  if (up.startAt) up.startAt = new Date(up.startAt);
+  if (up.endAt) up.endAt = new Date(up.endAt);
+  if ((up.startAt && isNaN(up.startAt)) || (up.endAt && isNaN(up.endAt))) throw httpError(400, 'Enter valid dates');
   for (const k of ['pick', 'ret']) {
     if (up[k] && Array.isArray(up[k].photos)) up[k].photos = up[k].photos.map(String).slice(0, 8);
   }

@@ -31,24 +31,22 @@ export function Empty({ children = 'Nothing here' }) {
   return <div className="empty">{children}</div>;
 }
 
+const NEXT = { enquiry: 'Confirm', confirmed: 'Hand over', picked: 'Take back', returned: 'Ask review' };
+
 // A booking as a card with a big hanging time. `when` picks start (pickup) or end (return).
 export function BookingCard({ b, ctx, when = 'startAt', over = false }) {
   const c = ctx.customer(b.customerId);
   const v = ctx.vehicle(b.vehicleId);
   const t = b[when];
   return (
-    <button
-      type="button"
-      className={`card${over ? ' over' : ''}`}
-      style={{ display: 'block', width: '100%', textAlign: 'left', font: 'inherit', color: 'inherit', cursor: 'pointer' }}
-      onClick={() => ctx.open({ type: 'booking', id: b.id })}
-    >
+    <button type="button" className={`card cardbtn${over ? ' over' : ''}`} onClick={() => ctx.open({ type: 'booking', id: b.id })}>
       <div className="row">
         <div className="time">{hm(t)}<small>{sameDay(t) ? 'Today' : dm(t)}</small></div>
         <div className="grow">
           <div className="name">{c.name} <StatusChip status={b.status} /></div>
           <div className="meta">{b.pickupPoint}</div>
           <VehicleTag vehicle={v} />
+          {NEXT[b.status] && <div className="next">Next: {NEXT[b.status]} ›</div>}
         </div>
       </div>
     </button>
