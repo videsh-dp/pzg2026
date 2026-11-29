@@ -1,0 +1,21 @@
+{
+  "name": "pzg2026",
+  "private": true,
+  "description": "PingZest Rentals — WhatsApp-first tool for small vehicle-rental businesses (monorepo: Node API + React client + MongoDB)",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c magenta,cyan \"npm run dev -w server\" \"npm run dev -w client\"",
+    "seed": "npm run seed -w server",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

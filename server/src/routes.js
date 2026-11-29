@@ -1,0 +1,217 @@
+import express, { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
+import {
+  User, Business, Vehicle, Customer, Booking, Message, ReviewCount, Photo, BOOKING_STATUSES,
+} from './models.js';
+import { signToken, requireUser, requireBusiness } from './auth.js';
+import { normPhone, httpError, daysBetween, pick, SAMPLE_FLEET } from './util.js';
+
+const r = Router();
+const auth = [requireUser, requireBusiness];
+const MESSAGE_KINDS = ['confirm', 'pickup', 'ret', 'refund', 'review', 'season'];
+
+r.get('/health', (_req, res) => {
+  res.json({ ok: true, db: mongoose.connection.readyState === 1 ? 'connected' : 'not connected' });
+});
+
+// ───────────── Auth ─────────────
+
+r.post('/auth/register', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw httpError(400, 'Enter a valid email address');
+  if (password.length < 8) throw httpError(400, 'Password must be at least 8 characters');
+  if (await User.exists({ email })) throw httpError(409, 'An account with this email already exists. Log in instead.');
+  const user = await User.create({ email, passwordHash: await bcrypt.hash(password, 10) });
+  res.status(201).json({ token: signToken(user) });
+});
+
+r.post('/auth/login', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const user = await User.findOne({ email });
+  const ok = user && (await bcrypt.compare(String(req.body?.password || ''), user.passwordHash));
+  if (!ok) throw httpError(401, 'Wrong email or password');
+  res.json({ token: signToken(user) });
+});
+
+r.get('/me', requireUser, async (req, res) => {
+  const user = await User.findById(req.userId);
+  if (!user) throw httpError(401, 'Please log in again');
+  const business = await Business.findOne({ owner: user._id });
+  res.json({ user, business });
+});
+
+// ───────────── Business ─────────────
+
+r.post('/business', requireUser, async (req, res) => {
+  if (await Business.exists({ owner: req.userId })) throw httpError(409, 'Business already set up');
+  const b = req.body || {};
+  const waPhone = normPhone(b.waPhone);
+  if (waPhone.length < 11) throw httpError(400, 'Enter the business WhatsApp number');
+  const business = await Business.create({
+    owner: req.userId, name: b.name, area: b.area, waPhone, placeId: b.placeId,
+  });
+  if (b.sampleFleet) {
+    await Vehicle.insertMany(SAMPLE_FLEET.map((v) => ({ ...v, businessId: business._id })));
+  }
+  res.status(201).json(business);
+});
+
+r.patch('/business', ...auth, async (req, res) => {
+  const up = pick(req.body, ['name', 'area', 'placeId', 'templates']);
+  if (req.body?.waPhone !== undefined) up.waPhone = normPhone(req.body.waPhone);
+  Object.assign(req.business, up);
+  if (up.templates) req.business.markModified('templates');
+  await req.business.save();
+  res.json(req.business);
+});
+
+// Everything the owner app needs in one call. Small businesses = small data.
+r.get('/data', ...auth, async (req, res) => {
+  const businessId = req.business._id;
+  const since = new Date(Date.now() - 400 * 864e5);
+  const [vehicles, customers, bookings, messages, reviews] = await Promise.all([
+    Vehicle.find({ businessId, active: true }).sort({ type: 1, name: 1 }),
+    Customer.find({ businessId }).sort({ name: 1 }),
+    Booking.find({ businessId, startAt: { $gte: since } }).sort({ startAt: 1 }),
+    Message.find({ businessId, sentAt: { $gte: since } }).sort({ sentAt: 1 }),
+    ReviewCount.find({ businessId }).sort({ countedAt: 1 }),
+  ]);
+  res.json({ business: req.business, vehicles, customers, bookings, messages, reviews });
+});
+
+// ───────────── Vehicles ─────────────
+
+r.post('/vehicles', ...auth, async (req, res) => {
+  const v = await Vehicle.create({
+    ...pick(req.body, ['name', 'regNo', 'type', 'dailyRate']), businessId: req.business._id,
+  });
+  res.status(201).json(v);
+});
+
+r.patch('/vehicles/:id', ...auth, async (req, res) => {
+  const v = await Vehicle.findOneAndUpdate(
+    { _id: req.params.id, businessId: req.business._id },
+    pick(req.body, ['name', 'regNo', 'type', 'dailyRate', 'active']),
+    { new: true, runValidators: true }
+  );
+  if (!v) throw httpError(404, 'Vehicle not found');
+  res.json(v);
+});
+
+// ───────────── Customers ─────────────
+
+async function upsertCustomer(businessId, c) {
+  const phone = normPhone(c?.phone);
+  if (!c?.name || phone.length < 11) throw httpError(400, 'Add the customer name and WhatsApp number');
+  const existing = await Customer.findOne({ businessId, phone });
+  if (existing) return existing;
+  return Customer.create({
+    businessId, phone, name: c.name, source: c.source || 'walkin', marketingOptIn: !!c.marketingOptIn,
+  });
+}
+
+r.post('/customers', ...auth, async (req, res) => {
+  res.status(201).json(await upsertCustomer(req.business._id, req.body));
+});
+
+r.patch('/customers/:id', ...auth, async (req, res) => {
+  const up = pick(req.body, ['name', 'source', 'marketingOptIn']);
+  if (req.body?.phone !== undefined) up.phone = normPhone(req.body.phone);
+  const c = await Customer.findOneAndUpdate({ _id: req.params.id, businessId: req.business._id }, up, {
+    new: true, runValidators: true,
+  });
+  if (!c) throw httpError(404, 'Customer not found');
+  res.json(c);
+});
+
+// ───────────── Bookings ─────────────
+
+r.post('/bookings', ...auth, async (req, res) => {
+  const businessId = req.business._id;
+  const b = req.body || {};
+  const customer = b.newCustomer
+    ? await upsertCustomer(businessId, b.newCustomer)
+    : await Customer.findOne({ _id: b.customerId, businessId });
+  if (!customer) throw httpError(400, 'Choose a customer');
+  const vehicle = await Vehicle.findOne({ _id: b.vehicleId, businessId });
+  if (!vehicle) throw httpError(400, 'Choose a vehicle');
+  const startAt = new Date(b.startAt);
+  const endAt = new Date(b.endAt);
+  if (isNaN(startAt) || isNaN(endAt)) throw httpError(400, 'Enter pickup and return times');
+  if (endAt <= startAt) throw httpError(400, 'Return must be after pickup');
+  const status = ['enquiry', 'confirmed'].includes(b.status) ? b.status : 'enquiry';
+  const amount = b.amount ? Number(b.amount) : daysBetween(startAt, endAt) * vehicle.dailyRate;
+  const booking = await Booking.create({
+    businessId, customerId: customer._id, vehicleId: vehicle._id, startAt, endAt, status,
+    pickupPoint: b.pickupPoint, amount, deposit: Number(b.deposit || 0),
+  });
+  res.status(201).json(booking);
+});
+
+r.patch('/bookings/:id', ...auth, async (req, res) => {
+  const booking = await Booking.findOne({ _id: req.params.id, businessId: req.business._id });
+  if (!booking) throw httpError(404, 'Booking not found');
+  const up = pick(req.body, ['status', 'pickupPoint', 'amount', 'deposit', 'pick', 'ret', 'startAt', 'endAt']);
+  if (up.status && !BOOKING_STATUSES.includes(up.status)) throw httpError(400, 'Unknown status');
+  for (const k of ['pick', 'ret']) {
+    if (up[k] && Array.isArray(up[k].photos)) up[k].photos = up[k].photos.map(String).slice(0, 8);
+  }
+  Object.assign(booking, up);
+  if (booking.endAt <= booking.startAt) throw httpError(400, 'Return must be after pickup');
+  await booking.save();
+  res.json(booking);
+});
+
+// ───────────── Message log (each WhatsApp message the owner opened) ─────────────
+
+r.post('/messages', ...auth, async (req, res) => {
+  const businessId = req.business._id;
+  const { kind, bookingId, customerId } = req.body || {};
+  if (!MESSAGE_KINDS.includes(kind)) throw httpError(400, 'Unknown message type');
+  let custId = customerId || null;
+  if (bookingId) {
+    const bk = await Booking.findOne({ _id: bookingId, businessId });
+    if (!bk) throw httpError(404, 'Booking not found');
+    custId = bk.customerId;
+  } else if (!custId || !(await Customer.exists({ _id: custId, businessId }))) {
+    throw httpError(400, 'Choose a customer');
+  }
+  const m = await Message.create({ businessId, bookingId: bookingId || null, customerId: custId, kind });
+  res.status(201).json(m);
+});
+
+// ───────────── Google review count (entered weekly for now) ─────────────
+
+r.post('/reviews', ...auth, async (req, res) => {
+  const count = Number(req.body?.count);
+  if (!Number.isFinite(count) || count < 0) throw httpError(400, 'Enter the review count');
+  res.status(201).json(await ReviewCount.create({ businessId: req.business._id, count }));
+});
+
+// ───────────── Photos ─────────────
+
+r.post(
+  '/photos',
+  ...auth,
+  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '3mb' }),
+  async (req, res) => {
+    const businessId = req.business._id;
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw httpError(400, 'No photo received');
+    const booking = await Booking.findOne({ _id: req.query.bookingId, businessId });
+    if (!booking) throw httpError(404, 'Booking not found');
+    const p = await Photo.create({
+      businessId, bookingId: booking._id, contentType: req.get('content-type'), data: req.body,
+    });
+    res.status(201).json({ id: String(p._id) });
+  }
+);
+
+r.get('/photos/:id', ...auth, async (req, res) => {
+  const p = await Photo.findOne({ _id: req.params.id, businessId: req.business._id });
+  if (!p) throw httpError(404, 'Photo not found');
+  res.set('Content-Type', p.contentType).set('Cache-Control', 'private, max-age=86400').send(p.data);
+});
+
+export default r;
