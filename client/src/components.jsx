@@ -7,6 +7,7 @@ const ICONS = {
   today: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M8 3v4M16 3v4M3 10h18" /></>,
   bookings: <><path d="M7 4h10l2 4v12H5V8z" /><path d="M9 12h6M9 16h4" /></>,
   fleet: <><path d="M4 16V11l2-5h12l2 5v5z" /><circle cx="8" cy="16" r="2" /><circle cx="16" cy="16" r="2" /></>,
+  inbox: <><path d="M4 5h16v11H9l-5 4z" /><path d="M8 9h8M8 12h5" /></>,
   customers: <><circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6" /><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .8 3 3 3 6" /></>,
   reviews: <path d="M12 3l2.7 5.6 6.1.8-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.8z" />,
 };

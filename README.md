@@ -61,6 +61,30 @@ Open **http://localhost:5173**
 7. **Reviews tab**: weekly review count, review QR (paste your Google review link in Settings), WhatsApp-chat link + QR for the Google listing
 8. **Settings**: business details and editable message templates
 
+## WhatsApp automation (beta): try it with Meta's free test number
+
+Customers' WhatsApp messages arrive in the **Inbox** tab, new chats get an instant auto-reply, and chats that start with "Hi, I found you on Google…" are tagged **Google**. The owner keeps replying from his WhatsApp Business app; PingZest stays quiet once he replies.
+
+**Cost:** receiving messages is free. Auto-replies are service messages (1,000 free per number per month in India, then ~₹0.115 each).
+
+1. **Meta app** (free): developers.facebook.com → My Apps → Create app (Business) → add **WhatsApp**. You get a **test number** and its **Phone number ID** (WhatsApp → API Setup). Add your own phone as a recipient there.
+2. **Token and secret:** create a **System user** in business.facebook.com → Business settings → System users, assign the app, and generate a token with `whatsapp_business_messaging` and `whatsapp_business_management`. The **App secret** is in App settings → Basic.
+3. **server/.env:** fill in `WA_ACCESS_TOKEN`, `WA_APP_SECRET`, and a `WA_VERIFY_TOKEN` of your choice. Restart `npm run dev`.
+4. **Public URL for your laptop** (Meta must reach your webhook over HTTPS). Use a tunnel, e.g. [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/):
+   ```bash
+   cloudflared tunnel --url http://localhost:4000
+   ```
+   It prints a `https://….trycloudflare.com` address (it changes each time you restart it).
+5. **Meta → WhatsApp → Configuration → Webhook:** Callback URL `https://<tunnel>/api/whatsapp/webhook`, Verify token = your `WA_VERIFY_TOKEN` → Verify and save. Under webhook fields, subscribe to **messages** (and **smb_message_echoes** once you connect a real number with coexistence).
+6. **In the app:** Settings → **WhatsApp automation (beta)** → paste the Phone number ID → tick **Send instant auto-replies** → Save.
+7. **Test:** from your phone, message the test number "Hi, I found you on Google. I need a car from 2 Dec to 5 Dec". You should get the welcome reply, and the chat appears in **Inbox → WhatsApp chats** tagged Google. Tap it → **Create booking from this chat**.
+
+The API terminal logs each step with a `[whatsapp]` prefix (new customer, auto-reply sent, rejected signature, unknown phone number ID).
+
+**Connecting a real number later:** use a spare, business-only number on the WhatsApp Business app and connect it with **Embedded Signup + coexistence** (next step to build). Don't add it via "API Setup → Add phone number", which moves it to API-only and the phone app stops working.
+
+**Logic tests:** `npm test -w server` (signature check, payload parsing, auto-reply rules).
+
 ## Production-style run (one process)
 
 ```bash
@@ -82,13 +106,16 @@ npm start       # API on :4000 also serves the React app
 | POST | `/messages` | log a WhatsApp message the owner opened |
 | POST | `/reviews` | record the Google review count |
 | POST / GET | `/photos?bookingId=`, `/photos/:id` | private vehicle photos |
+| GET / POST | `/whatsapp/webhook` | Meta webhook (verify + events, signed; no login) |
+| GET | `/whatsapp/status` | is the server configured for WhatsApp |
+| GET | `/inbox`, `/inbox/:customerId` | WhatsApp chats list and one chat |
 | GET | `/health` | API + DB status |
 
 Every query is scoped to the logged-in owner's business.
 
 ## Not in this version yet
 
-- WhatsApp Cloud API (automatic sending, auto-reply, reminders on a schedule). Messages open in the owner's WhatsApp for now
+- Embedded Signup with coexistence (connecting a real business number from the app); scheduled template reminders. Auto-reply and inbox work with Meta's test number
 - Google Business Profile API (automatic review counts, review replies)
 - Customer licence/ID document storage (only "licence checked" + licence number for now)
 - Staff accounts (one owner login per business)

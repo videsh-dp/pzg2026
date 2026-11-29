@@ -2,16 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getToken, setToken } from './api.js';
 import { Auth, Setup } from './Auth.jsx';
 import { Icon, Sheet } from './components.jsx';
-import { Today, Bookings, Fleet, Customers, Reviews } from './screens.jsx';
-import { BookingSheet, Checklist, NewBooking, EditBooking, VehicleForm, Settings } from './sheets.jsx';
+import { Today, Bookings, Fleet, Inbox, Reviews } from './screens.jsx';
+import { BookingSheet, Checklist, NewBooking, EditBooking, VehicleForm, Settings, ChatSheet } from './sheets.jsx';
 
-const TABS = [['today', 'Today'], ['bookings', 'Bookings'], ['fleet', 'Fleet'], ['customers', 'Customers'], ['reviews', 'Reviews']];
+const TABS = [['today', 'Today'], ['bookings', 'Bookings'], ['inbox', 'Inbox'], ['fleet', 'Fleet'], ['reviews', 'Reviews']];
 
 export default function App() {
   const [phase, setPhase] = useState(getToken() ? 'loading' : 'auth'); // auth | loading | setup | ready
   const [data, setData] = useState(null);
   const [tab, setTab] = useState('today');
-  const [sheet, setSheet] = useState(null); // { type: 'booking'|'check'|'new'|'edit'|'vehicle'|'settings', id?, kind? }
+  const [sheet, setSheet] = useState(null); // { type: 'booking'|'check'|'new'|'edit'|'vehicle'|'settings'|'chat', id?, kind?, customerId? }
   const [toastMsg, setToastMsg] = useState('');
   const toastTimer = useRef(null);
 
@@ -62,11 +62,11 @@ export default function App() {
     const cMap = new Map(data.customers.map((c) => [c.id, c]));
     const vMap = new Map(data.vehicles.map((v) => [v.id, v]));
     return {
-      data, run, toast, close, open: setSheet,
+      data, run, toast, close, open: setSheet, api, reload,
       customer: (id) => cMap.get(id) || { name: 'Unknown customer', phone: '' },
       vehicle: (id) => vMap.get(id) || { name: 'Vehicle (removed)', regNo: '' },
     };
-  }, [data, run, toast, close]);
+  }, [data, run, toast, close, reload]);
 
   if (phase === 'auth') return <Auth onDone={() => setPhase('loading')} />;
   if (phase === 'setup') return <Setup onDone={() => setPhase('loading')} onLogout={logout} />;
@@ -90,6 +90,7 @@ export default function App() {
     edit: () => 'Edit booking',
     vehicle: () => (sheet.id ? 'Edit vehicle' : 'Add vehicle'),
     settings: () => 'Settings',
+    chat: () => { const c = data.customers.find((x) => x.id === sheet.id); return c ? c.name : 'Chat'; },
   };
 
   return (
@@ -104,7 +105,7 @@ export default function App() {
           {tab === 'today' && <Today ctx={ctx} />}
           {tab === 'bookings' && <Bookings ctx={ctx} />}
           {tab === 'fleet' && <Fleet ctx={ctx} />}
-          {tab === 'customers' && <Customers ctx={ctx} />}
+          {tab === 'inbox' && <Inbox ctx={ctx} />}
           {tab === 'reviews' && <Reviews ctx={ctx} />}
           <p className="note">PingZest Rentals · local build</p>
         </main>
@@ -125,7 +126,8 @@ export default function App() {
         <Sheet title={sheetTitle[sheet.type]()} onClose={close} key={sheet.type + (sheet.id || '') + (sheet.kind || '')}>
           {sheet.type === 'booking' && <BookingSheet id={sheet.id} ctx={ctx} />}
           {sheet.type === 'check' && <Checklist id={sheet.id} kind={sheet.kind} ctx={ctx} />}
-          {sheet.type === 'new' && <NewBooking ctx={ctx} />}
+          {sheet.type === 'new' && <NewBooking ctx={ctx} customerId={sheet.customerId} />}
+          {sheet.type === 'chat' && <ChatSheet id={sheet.id} ctx={ctx} />}
           {sheet.type === 'edit' && <EditBooking id={sheet.id} ctx={ctx} />}
           {sheet.type === 'vehicle' && <VehicleForm id={sheet.id} ctx={ctx} />}
           {sheet.type === 'settings' && <Settings ctx={ctx} onLogout={logout} />}

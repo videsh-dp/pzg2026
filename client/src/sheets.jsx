@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Photo, StatusChip, VehicleTag } from './components.jsx';
 import {
@@ -171,11 +171,12 @@ function DateRange({ startAt, endAt, setStart, setEnd }) {
 
 // ───────────── New booking ─────────────
 
-export function NewBooking({ ctx }) {
+export function NewBooking({ ctx, customerId }) {
   const { customers } = ctx.data;
   const fleet = ctx.data.vehicles.filter((v) => v.active !== false);
-  const [mode, setMode] = useState('new');
-  const [cid, setCid] = useState(customers[0]?.id || '');
+  const preset = customerId && customers.some((c) => c.id === customerId);
+  const [mode, setMode] = useState(preset ? 'old' : 'new');
+  const [cid, setCid] = useState(preset ? customerId : customers[0]?.id || '');
   const [vid, setVid] = useState(fleet[0]?.id || '');
   const [startAt, setStart] = useState(toLocalInput(at(1, 10)));
   const [endAt, setEnd] = useState(toLocalInput(at(3, 10)));
@@ -466,7 +467,98 @@ export function Settings({ ctx, onLogout }) {
         </details>
         <div className="btns"><button className="btn p full">Save settings</button></div>
       </form>
+      <WhatsAppSettings ctx={ctx} />
       <button className="linkbtn" onClick={onLogout}>Log out</button>
+    </>
+  );
+}
+
+// ───────────── WhatsApp automation settings (beta) ─────────────
+
+function WhatsAppSettings({ ctx }) {
+  const w = ctx.data.business.waCloud || {};
+  const a = w.autoReply || {};
+  const [status, setStatus] = useState(null);
+  useEffect(() => { ctx.api.get('/whatsapp/status').then(setStatus).catch(() => setStatus(null)); }, [ctx.api]);
+
+  async function submit(e) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.currentTarget));
+    await ctx.run(() => ctx.api.patch('/business', {
+      waCloud: {
+        phoneNumberId: d.phoneNumberId,
+        autoReply: { enabled: !!d.enabled, welcome: d.welcome, night: d.night, nightFrom: Number(d.nightFrom), nightTo: Number(d.nightTo) },
+      },
+    }), 'WhatsApp settings saved');
+  }
+
+  return (
+    <details className="more">
+      <summary>WhatsApp automation (beta)</summary>
+      {status && !status.serverReady && (
+        <p className="warn">Server not set up yet: add {status.missing.join(', ')} to server/.env and restart.</p>
+      )}
+      {status?.serverReady && <p className="meta">Server is ready. Webhook URL: <code>https://&lt;your-tunnel&gt;/api/whatsapp/webhook</code></p>}
+      <form onSubmit={submit}>
+        <label htmlFor="wpid">Phone number ID (from Meta → WhatsApp → API Setup)</label>
+        <input id="wpid" name="phoneNumberId" inputMode="numeric" defaultValue={w.phoneNumberId} placeholder="e.g. 123456789012345" autoComplete="off" />
+        <label className="check" style={{ marginTop: 14 }}><input type="checkbox" name="enabled" defaultChecked={!!a.enabled} /> Send instant auto-replies</label>
+        <p className="meta" style={{ margin: '4px 0 0' }}>Replies once to a new chat, and at night. Stays quiet once you reply from your phone. Turn off the WhatsApp Business app's own greeting and away messages to avoid double replies.</p>
+        <label htmlFor="wwel">Welcome message</label>
+        <textarea id="wwel" name="welcome" defaultValue={a.welcome} />
+        <label htmlFor="wnight">Night message</label>
+        <textarea id="wnight" name="night" defaultValue={a.night} />
+        <div className="two">
+          <div><label htmlFor="wnf">Night from (hour)</label><input id="wnf" name="nightFrom" type="number" min="0" max="23" defaultValue={a.nightFrom ?? 22} /></div>
+          <div><label htmlFor="wnt">Night until (hour)</label><input id="wnt" name="nightTo" type="number" min="0" max="23" defaultValue={a.nightTo ?? 7} /></div>
+        </div>
+        <p className="meta">Use {'{business}'} for your business name.</p>
+        <div className="btns"><button className="btn full">Save WhatsApp settings</button></div>
+      </form>
+    </details>
+  );
+}
+
+// ───────────── One WhatsApp chat ─────────────
+
+export function ChatSheet({ id, ctx }) {
+  const [data, setData] = useState(null);
+  const end = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => ctx.api.get(`/inbox/${id}`).then((d) => alive && setData(d)).catch((e) => alive && ctx.toast(e.message));
+    load();
+    const t = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(t); };
+  }, [id, ctx.api, ctx.toast]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [data]);
+
+  if (!data) return <div className="loading">Loading chat…</div>;
+  const c = data.customer;
+  const bookings = ctx.data.bookings.filter((b) => b.customerId === c.id && !['closed', 'cancelled'].includes(b.status));
+  const label = { customer: '', phone: 'You', auto: 'Auto-reply' };
+  return (
+    <>
+      <div className="contact">
+        <span className="meta">+{c.phone} · {c.source}</span>
+        <a className="btn sm" href={`tel:+${c.phone}`}>Call</a>
+        <a className="btn wa sm" target="_blank" rel="noopener noreferrer" href={waLink(c.phone)}>Reply in WhatsApp</a>
+      </div>
+      <div className="thread">
+        {data.messages.map((m) => (
+          <div key={m.id} className={`bubble ${m.direction}`}>
+            {label[m.source] && <small>{label[m.source]}</small>}
+            <span>{m.text}</span>
+            <time>{fmt(m.at)}</time>
+          </div>
+        ))}
+        <div ref={end} />
+      </div>
+      {bookings.length > 0 ? (
+        <button className="btn full" onClick={() => ctx.open({ type: 'booking', id: bookings[0].id })}>Open their booking</button>
+      ) : (
+        <button className="btn p full" onClick={() => ctx.open({ type: 'new', customerId: c.id })}>Create booking from this chat</button>
+      )}
     </>
   );
 }

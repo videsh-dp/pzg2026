@@ -2,7 +2,7 @@ import express, { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import {
-  User, Business, Vehicle, Customer, Booking, Message, ReviewCount, Photo, BOOKING_STATUSES,
+  User, Business, Vehicle, Customer, Booking, Message, ReviewCount, Photo, WaMessage, BOOKING_STATUSES,
 } from './models.js';
 import { signToken, requireUser, requireBusiness } from './auth.js';
 import { normPhone, httpError, daysBetween, pick, SAMPLE_FLEET } from './util.js';
@@ -62,6 +62,22 @@ r.patch('/business', ...auth, async (req, res) => {
   const up = pick(req.body, ['name', 'area', 'placeId', 'templates']);
   if (up.placeId !== undefined) up.placeId = String(up.placeId).trim().slice(0, 300);
   if (req.body?.waPhone !== undefined) up.waPhone = normPhone(req.body.waPhone);
+  if (req.body?.waCloud) {
+    const w = req.body.waCloud;
+    if (w.phoneNumberId !== undefined) {
+      const id = String(w.phoneNumberId).replace(/\D/g, '');
+      if (id && (await Business.exists({ _id: { $ne: req.business._id }, 'waCloud.phoneNumberId': id }))) {
+        throw httpError(409, 'This WhatsApp number is already connected to another business');
+      }
+      req.business.set('waCloud.phoneNumberId', id);
+    }
+    if (w.autoReply) {
+      const a = pick(w.autoReply, ['enabled', 'welcome', 'night', 'nightFrom', 'nightTo']);
+      if (a.enabled !== undefined) a.enabled = !!a.enabled;
+      for (const k of ['nightFrom', 'nightTo']) if (a[k] !== undefined) a[k] = Math.min(23, Math.max(0, Math.round(Number(a[k]) || 0)));
+      for (const [k, val] of Object.entries(a)) req.business.set(`waCloud.autoReply.${k}`, val);
+    }
+  }
   Object.assign(req.business, up);
   if (up.templates) req.business.markModified('templates');
   await req.business.save();
@@ -195,6 +211,51 @@ r.post('/reviews', ...auth, async (req, res) => {
   const count = Number(req.body?.count);
   if (!Number.isFinite(count) || count < 0) throw httpError(400, 'Enter the review count');
   res.status(201).json(await ReviewCount.create({ businessId: req.business._id, count }));
+});
+
+// ───────────── WhatsApp inbox (Cloud API, beta) ─────────────
+
+r.get('/whatsapp/status', ...auth, async (req, res) => {
+  const { WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN } = process.env;
+  res.json({
+    serverReady: !!(WA_ACCESS_TOKEN && WA_APP_SECRET && WA_VERIFY_TOKEN),
+    missing: Object.entries({ WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN }).filter(([, v]) => !v).map(([k]) => k),
+    phoneNumberId: req.business.waCloud?.phoneNumberId || '',
+  });
+});
+
+// One row per customer chat, newest first.
+r.get('/inbox', ...auth, async (req, res) => {
+  const rows = await WaMessage.aggregate([
+    { $match: { businessId: req.business._id } },
+    { $sort: { at: -1 } },
+    {
+      $group: {
+        _id: '$customerId',
+        last: { $first: { text: '$text', direction: '$direction', source: '$source', at: '$at' } },
+        count: { $sum: 1 },
+        lastIn: { $max: { $cond: [{ $eq: ['$direction', 'in'] }, '$at', null] } },
+        lastPhone: { $max: { $cond: [{ $eq: ['$source', 'phone'] }, '$at', null] } },
+      },
+    },
+    { $sort: { 'last.at': -1 } },
+    { $limit: 100 },
+    { $lookup: { from: 'customers', localField: '_id', foreignField: '_id', as: 'c' } },
+    { $set: { c: { $first: '$c' } } },
+  ]);
+  res.json(rows.filter((x) => x.c).map((x) => ({
+    customerId: String(x._id),
+    name: x.c.name, phone: x.c.phone, source: x.c.source,
+    last: x.last, count: x.count, lastIn: x.lastIn,
+    needsReply: !!x.lastIn && (!x.lastPhone || x.lastPhone < x.lastIn),
+  })));
+});
+
+r.get('/inbox/:customerId', ...auth, async (req, res) => {
+  const customer = await Customer.findOne({ _id: req.params.customerId, businessId: req.business._id });
+  if (!customer) throw httpError(404, 'Customer not found');
+  const messages = (await WaMessage.find({ businessId: req.business._id, customerId: customer._id }).sort({ at: -1 }).limit(100)).reverse();
+  res.json({ customer, messages });
 });
 
 // ───────────── Photos ─────────────

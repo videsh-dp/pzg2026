@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import { BookingCard, Empty, QR } from './components.jsx';
-import { inr, dm, sameDay, waLink, fillMessage, reviewLink, chatLink, matches } from './util.js';
+import { inr, dm, hm, sameDay, waLink, fillMessage, reviewLink, chatLink, matches } from './util.js';
 
 function Section({ title, list, ctx, when, over }) {
   if (!list.length) return null;
@@ -124,13 +124,93 @@ export function Fleet({ ctx }) {
 
 // ───────────── Customers ─────────────
 
+export function Inbox({ ctx }) {
+  const live = !!ctx.data.business.waCloud?.phoneNumberId;
+  const [view, setView] = useState(live ? 'chats' : 'customers');
+  return (
+    <>
+      <h2>Inbox</h2>
+      <div className="seg" role="tablist" aria-label="Inbox view" style={{ marginTop: 10 }}>
+        <button type="button" role="tab" aria-selected={view === 'chats'} className={view === 'chats' ? 'on' : ''} onClick={() => setView('chats')}>WhatsApp chats</button>
+        <button type="button" role="tab" aria-selected={view === 'customers'} className={view === 'customers' ? 'on' : ''} onClick={() => setView('customers')}>Customers</button>
+      </div>
+      {view === 'chats' ? <Chats ctx={ctx} live={live} /> : <Customers ctx={ctx} />}
+    </>
+  );
+}
+
+const ago = (d) => {
+  const m = Math.round((Date.now() - new Date(d)) / 60000);
+  if (m < 1) return 'now';
+  if (m < 60) return `${m}m`;
+  if (sameDay(d)) return hm(d);
+  return dm(d);
+};
+
+function Chats({ ctx, live }) {
+  const [rows, setRows] = useState(null);
+  const [q, setQ] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const r = await ctx.api.get('/inbox');
+      setRows(r);
+      // New customers created by the webhook aren't in the app's data yet: refresh once.
+      const known = new Set(ctx.data.customers.map((c) => c.id));
+      if (r.some((x) => !known.has(x.customerId))) ctx.reload();
+    } catch (e) { ctx.toast(e.message); setRows([]); }
+  }, [ctx]);
+  useEffect(() => {
+    if (!live) return undefined;
+    load();
+    const t = setInterval(load, 30000); // refresh every 30s while open
+    return () => clearInterval(t);
+  }, [live, load]);
+
+  if (!live) {
+    return (
+      <div className="allclear" style={{ textAlign: 'left' }}>
+        <b>Connect WhatsApp to see chats here</b>
+        <span>Customer messages, instant auto-replies and Google leads will show up here. Set it up in Settings → WhatsApp automation.</span>
+        <div><button className="btn sm" style={{ marginTop: 8 }} onClick={() => ctx.open({ type: 'settings' })}>Open settings</button></div>
+      </div>
+    );
+  }
+  if (rows === null) return <div className="loading">Loading chats…</div>;
+  const list = rows.filter((r) => matches(q, r.name, r.phone, r.last?.text));
+  const waiting = rows.filter((r) => r.needsReply).length;
+  return (
+    <>
+      {rows.length > 0 && <Search value={q} onChange={setQ} placeholder="Search chats" />}
+      {waiting > 0 && <p className="meta" style={{ margin: '0 0 8px' }}>{waiting} chat{waiting > 1 ? 's' : ''} waiting for your reply</p>}
+      {rows.length === 0 && <Empty>No WhatsApp chats yet. They appear as soon as a customer messages your number.</Empty>}
+      {list.map((r) => (
+        <button type="button" key={r.customerId} className={`card cardbtn chat${r.needsReply ? ' unread' : ''}`} onClick={() => ctx.open({ type: 'chat', id: r.customerId })}>
+          <div className="row">
+            <div className="grow">
+              <div className="name">
+                {r.name} {r.source === 'google' && <span className="chip s-confirmed">Google</span>}
+              </div>
+              <div className="snippet">
+                {r.last.direction === 'out' ? (r.last.source === 'auto' ? 'Auto-reply: ' : 'You: ') : ''}{r.last.text}
+              </div>
+            </div>
+            <div className="when">
+              <span>{ago(r.last.at)}</span>
+              {r.needsReply && <i className="dot" aria-label="Needs reply" />}
+            </div>
+          </div>
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function Customers({ ctx }) {
   const { customers, bookings, business } = ctx.data;
   const [q, setQ] = useState('');
   const list = customers.filter((c) => matches(q, c.name, c.phone));
   return (
     <>
-      <h2>Customers</h2>
       {customers.length > 0 && <Search value={q} onChange={setQ} placeholder="Search name or phone" />}
       {customers.length === 0 && <Empty>Customers appear here when you add a booking</Empty>}
       {customers.length > 0 && list.length === 0 && <Empty>No matching customers</Empty>}

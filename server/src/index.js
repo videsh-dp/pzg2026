@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import routes from './routes.js';
+import whatsappWebhook from './whatsapp/webhook.js';
 
 const { MONGODB_URI, JWT_SECRET, PORT = 4000 } = process.env;
 if (!MONGODB_URI || !JWT_SECRET) {
@@ -14,6 +15,7 @@ if (!MONGODB_URI || !JWT_SECRET) {
 
 const app = express();
 app.disable('x-powered-by');
+app.use('/api/whatsapp', whatsappWebhook); // raw body for signature check, so before express.json
 app.use(express.json({ limit: '200kb' }));
 app.use('/api', routes);
 

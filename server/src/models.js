@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { DEFAULT_WELCOME, DEFAULT_NIGHT } from './whatsapp/core.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -38,6 +39,17 @@ export const Business = model(
       waPhone: { type: String, required: true }, // digits with country code, e.g. 919812345678
       placeId: { type: String, trim: true, default: '' },
       templates: { type: Schema.Types.Mixed, default: {} },
+      // WhatsApp Cloud API (beta). phoneNumberId links incoming webhooks to this business.
+      waCloud: {
+        phoneNumberId: { type: String, trim: true, default: '', index: true },
+        autoReply: {
+          enabled: { type: Boolean, default: false },
+          welcome: { type: String, default: DEFAULT_WELCOME },
+          night: { type: String, default: DEFAULT_NIGHT },
+          nightFrom: { type: Number, min: 0, max: 23, default: 22 },
+          nightTo: { type: Number, min: 0, max: 23, default: 7 },
+        },
+      },
     },
     opts
   )
@@ -132,3 +144,24 @@ export const Photo = model(
     opts
   )
 );
+
+// WhatsApp chat messages received or sent through the Cloud API (incl. owner's phone messages via coexistence).
+// Kept for 180 days only (data minimisation, India DPDP Act).
+const waMessageSchema = new Schema(
+  {
+    businessId: { type: ObjectId, ref: 'Business', required: true },
+    customerId: { type: ObjectId, ref: 'Customer', required: true },
+    direction: { type: String, enum: ['in', 'out'], required: true },
+    source: { type: String, enum: ['customer', 'phone', 'auto'], required: true }, // who sent it
+    type: { type: String, default: 'text' },
+    text: { type: String, default: '' },
+    waMessageId: { type: String },
+    status: { type: String, default: '' }, // sent / delivered / read / failed (API messages)
+    at: { type: Date, default: Date.now },
+  },
+  opts
+);
+waMessageSchema.index({ businessId: 1, customerId: 1, at: -1 });
+waMessageSchema.index({ waMessageId: 1 }, { unique: true, sparse: true });
+waMessageSchema.index({ at: 1 }, { expireAfterSeconds: 180 * 24 * 3600 });
+export const WaMessage = model('WaMessage', waMessageSchema);
