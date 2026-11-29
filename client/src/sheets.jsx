@@ -290,8 +290,8 @@ export function Settings({ ctx, onLogout }) {
         <label htmlFor="bn">Business name</label><input id="bn" name="name" defaultValue={biz.name} required />
         <label htmlFor="ba">Area</label><input id="ba" name="area" defaultValue={biz.area} />
         <label htmlFor="bp">Business WhatsApp number</label><input id="bp" name="waPhone" inputMode="tel" defaultValue={biz.waPhone} required />
-        <label htmlFor="pid">Google Place ID</label><input id="pid" name="placeId" defaultValue={biz.placeId} placeholder="ChIJ…" autoComplete="off" />
-        <p className="meta">Find it with Google's Place ID Finder: <a className="link" target="_blank" rel="noopener noreferrer" href="https://developers.google.com/maps/documentation/places/web-service/place-id">developers.google.com › place-id</a></p>
+        <label htmlFor="pid">Google review link or Place ID</label><input id="pid" name="placeId" defaultValue={biz.placeId} placeholder="https://g.page/r/…/review or ChIJ…" autoComplete="off" />
+        <p className="meta">Easiest: on your Business Profile tap Ask for reviews (or Get more reviews), copy the link and paste it here. Or use Google's Place ID Finder: <a className="link" target="_blank" rel="noopener noreferrer" href="https://developers.google.com/maps/documentation/places/web-service/place-id">developers.google.com › place-id</a></p>
         <h3>Message templates</h3>
         <p className="meta">Use {'{name} {vehicle} {start} {end} {pickup} {deposit} {refund} {review_link} {business}'}</p>
         {Object.keys(TEMPLATES).map((k) => (

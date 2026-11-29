@@ -182,7 +182,7 @@ export function Reviews({ ctx }) {
           </div>
         ) : (
           <>
-            <p className="meta" style={{ margin: 0 }}>Add your Google Place ID in Settings to create your review link and QR code. Find it free with Google's Place ID Finder.</p>
+            <p className="meta" style={{ margin: 0 }}>Paste your Google review link in Settings (Business Profile → Ask for reviews → copy link) to create your review QR code.</p>
             <div className="btns"><button className="btn p sm" onClick={() => ctx.open({ type: 'settings' })}>Open settings</button></div>
           </>
         )}

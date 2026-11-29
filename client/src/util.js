@@ -30,7 +30,13 @@ export const at = (dayOffset, hour) => { const d = new Date(); d.setDate(d.getDa
 export const toLocalInput = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
 
 export const waLink = (phone, text) => 'https://wa.me/' + String(phone || '').replace(/\D/g, '') + (text ? '?text=' + encodeURIComponent(text) : '');
-export const reviewLink = (biz) => (biz?.placeId ? 'https://search.google.com/local/writereview?placeid=' + encodeURIComponent(biz.placeId) : '');
+// Accepts either a Google Place ID (ChIJ…) or a review link copied from the Business Profile (g.page/r/…/review).
+export const reviewLink = (biz) => {
+  const v = (biz?.placeId || '').trim();
+  if (!v) return '';
+  if (/^https?:\/\//i.test(v)) return v;
+  return 'https://search.google.com/local/writereview?placeid=' + encodeURIComponent(v);
+};
 export const chatLink = (biz) => waLink(biz?.waPhone, 'Hi, I found you on Google. I need a car/bike from __ to __.');
 
 export const template = (biz, kind) => biz?.templates?.[kind] || TEMPLATES[kind][1];

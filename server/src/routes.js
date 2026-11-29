@@ -60,6 +60,7 @@ r.post('/business', requireUser, async (req, res) => {
 
 r.patch('/business', ...auth, async (req, res) => {
   const up = pick(req.body, ['name', 'area', 'placeId', 'templates']);
+  if (up.placeId !== undefined) up.placeId = String(up.placeId).trim().slice(0, 300);
   if (req.body?.waPhone !== undefined) up.waPhone = normPhone(req.body.waPhone);
   Object.assign(req.business, up);
   if (up.templates) req.business.markModified('templates');

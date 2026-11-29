@@ -77,8 +77,8 @@ export function Setup({ onDone, onLogout }) {
         <input id="ba" name="area" placeholder="Sanquelim, Goa" />
         <label htmlFor="bp">Business WhatsApp number</label>
         <input id="bp" name="waPhone" inputMode="tel" required placeholder="98XXXXXXXX" />
-        <label htmlFor="pid">Google Place ID (optional)</label>
-        <input id="pid" name="placeId" placeholder="ChIJ…" autoComplete="off" />
+        <label htmlFor="pid">Google review link or Place ID (optional)</label>
+        <input id="pid" name="placeId" placeholder="https://g.page/r/…/review or ChIJ…" autoComplete="off" />
         <label className="check" style={{ marginTop: 14 }}>
           <input type="checkbox" name="sampleFleet" defaultChecked /> Add a sample fleet to try things out
         </label>
