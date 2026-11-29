@@ -170,7 +170,7 @@ function Chats({ ctx, live }) {
     return (
       <div className="allclear" style={{ textAlign: 'left' }}>
         <b>Connect WhatsApp to see chats here</b>
-        <span>Customer messages, instant auto-replies and Google leads will show up here. Set it up in Settings → WhatsApp automation.</span>
+        <span>Customer messages, instant auto-replies and Google leads will show up here. Connect your number in Settings → WhatsApp automation.</span>
         <div><button className="btn sm" style={{ marginTop: 8 }} onClick={() => ctx.open({ type: 'settings' })}>Open settings</button></div>
       </div>
     );

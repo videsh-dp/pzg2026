@@ -1,15 +1,21 @@
+import { decrypt } from '../secretbox.js';
+import { graph } from './graph.js';
+
+// Which token to use for a business: its own (from Embedded Signup), else the dev token in .env (Meta test number).
+export function tokenFor(business) {
+  const box = business?.waCloud?.accessToken;
+  if (box) return decrypt(box);
+  return process.env.WA_ACCESS_TOKEN || '';
+}
+
 // Sends a free-form text message through the WhatsApp Cloud API.
 // Free-form text is only allowed within 24h of the customer's last message (service window).
-export async function sendText(phoneNumberId, to, body) {
-  const token = process.env.WA_ACCESS_TOKEN;
-  if (!token) throw new Error('WA_ACCESS_TOKEN is not set in server/.env');
-  const version = process.env.WA_GRAPH_VERSION || 'v23.0';
-  const res = await fetch(`https://graph.facebook.com/${version}/${phoneNumberId}/messages`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body } }),
+export async function sendText(business, to, body) {
+  const token = tokenFor(business);
+  if (!token) throw new Error('No WhatsApp token: connect WhatsApp in Settings, or set WA_ACCESS_TOKEN for the test number');
+  const data = await graph('POST', `${business.waCloud.phoneNumberId}/messages`, {
+    token,
+    body: { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body } },
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error?.message || `WhatsApp API error ${res.status}`);
   return data.messages?.[0]?.id || null;
 }

@@ -16,7 +16,7 @@ A WhatsApp-first owner app for small vehicle-rental businesses in Goa (cars, bik
 - Every DB query is scoped by `businessId` from `req.business` (set by `requireUser` + `requireBusiness` in `server/src/auth.js`). Keep it that way for every new route.
 - Express 5: async handlers may throw `httpError(status, message)`; the error handler in `server/src/index.js` turns errors into `{ error }` JSON.
 - Client loads everything with one `GET /api/data`; mutations go through `ctx.run(fn, toastMsg)` in `client/src/App.jsx`, which reloads data after success.
-- WhatsApp: `server/src/whatsapp/` (core.js = pure logic with unit tests in `server/test/`, webhook.js mounted before `express.json()` because the signature check needs the raw body, process.js = DB + auto-reply, send.js = Cloud API). Run `npm test -w server`.
+- WhatsApp: `server/src/whatsapp/` (core.js = pure logic with unit tests in `server/test/`, webhook.js mounted before `express.json()` because the signature check needs the raw body, process.js = DB + auto-reply, send.js = Cloud API with per-business token, graph.js = Graph API + code exchange). Embedded Signup: `client/src/esignup.js` + `/api/whatsapp/connect`. Per-business tokens are encrypted with `server/src/secretbox.js` (TOKEN_ENC_KEY) and never sent to the browser. Run `npm test`.
 - Phone numbers stored as digits with country code (`919812345678`), as `wa.me` expects. Use `normPhone()`.
 - Owner-facing copy: plain, short English. Indian formats (₹, en-IN dates).
 - Mobile-first UI (owners use phones). Styles in `client/src/styles.css`. Colours: laterite red `--lat` for actions, sea teal `--sea` for WhatsApp.

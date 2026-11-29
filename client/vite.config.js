@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true, // also reachable from your phone on the same Wi-Fi: http://<your-computer-ip>:5173
+    allowedHosts: ['.trycloudflare.com', '.ngrok-free.app'], // open the app through an HTTPS tunnel (needed by Facebook login)
     proxy: { '/api': 'http://localhost:4000' },
   },
 });

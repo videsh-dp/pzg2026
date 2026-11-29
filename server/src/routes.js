@@ -6,6 +6,8 @@ import {
 } from './models.js';
 import { signToken, requireUser, requireBusiness } from './auth.js';
 import { normPhone, httpError, daysBetween, pick, SAMPLE_FLEET } from './util.js';
+import { encrypt, decrypt, hasKey } from './secretbox.js';
+import { graph, graphVersion, exchangeCode } from './whatsapp/graph.js';
 
 const r = Router();
 const auth = [requireUser, requireBusiness];
@@ -70,6 +72,7 @@ r.patch('/business', ...auth, async (req, res) => {
         throw httpError(409, 'This WhatsApp number is already connected to another business');
       }
       req.business.set('waCloud.phoneNumberId', id);
+      if (!req.business.waCloud?.accessToken) req.business.set('waCloud.mode', id ? 'test' : '');
     }
     if (w.autoReply) {
       const a = pick(w.autoReply, ['enabled', 'welcome', 'night', 'nightFrom', 'nightTo']);
@@ -215,13 +218,84 @@ r.post('/reviews', ...auth, async (req, res) => {
 
 // ───────────── WhatsApp inbox (Cloud API, beta) ─────────────
 
+const missingEnv = (obj) => Object.entries(obj).filter(([, v]) => !v).map(([k]) => k);
+
 r.get('/whatsapp/status', ...auth, async (req, res) => {
-  const { WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN } = process.env;
+  const { WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN, META_APP_ID, WA_ES_CONFIG_ID, TOKEN_ENC_KEY } = process.env;
+  const w = req.business.waCloud || {};
+  const webhookMissing = missingEnv({ WA_APP_SECRET, WA_VERIFY_TOKEN });
+  const signupMissing = missingEnv({ META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET, TOKEN_ENC_KEY: hasKey(TOKEN_ENC_KEY) ? 'ok' : '' });
   res.json({
-    serverReady: !!(WA_ACCESS_TOKEN && WA_APP_SECRET && WA_VERIFY_TOKEN),
-    missing: Object.entries({ WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN }).filter(([, v]) => !v).map(([k]) => k),
-    phoneNumberId: req.business.waCloud?.phoneNumberId || '',
+    webhookReady: webhookMissing.length === 0,
+    signupReady: signupMissing.length === 0,
+    missing: [...new Set([...webhookMissing, ...signupMissing])],
+    testTokenSet: !!WA_ACCESS_TOKEN,
+    appId: META_APP_ID || '',
+    configId: WA_ES_CONFIG_ID || '',
+    graphVersion: graphVersion(),
+    connection: {
+      phoneNumberId: w.phoneNumberId || '', wabaId: w.wabaId || '', displayPhone: w.displayPhone || '',
+      verifiedName: w.verifiedName || '', mode: w.mode || '', connectedAt: w.connectedAt || null,
+      hasOwnToken: !!w.accessToken,
+    },
   });
+});
+
+// Embedded Signup finished in the browser: swap the code for the business's token and link the number.
+r.post('/whatsapp/connect', ...auth, async (req, res) => {
+  const { META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET, TOKEN_ENC_KEY } = process.env;
+  if (missingEnv({ META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET }).length || !hasKey(TOKEN_ENC_KEY)) {
+    throw httpError(503, 'WhatsApp signup is not set up on the server yet');
+  }
+  const code = String(req.body?.code || '');
+  const phoneNumberId = String(req.body?.phoneNumberId || '').replace(/\D/g, '');
+  const wabaId = String(req.body?.wabaId || '').replace(/\D/g, '');
+  const coexistence = req.body?.mode !== 'cloud';
+  if (!code || !phoneNumberId || !wabaId) throw httpError(400, 'Signup did not finish. Please try again.');
+  if (await Business.exists({ _id: { $ne: req.business._id }, 'waCloud.phoneNumberId': phoneNumberId })) {
+    throw httpError(409, 'This WhatsApp number is already connected to another business');
+  }
+
+  const token = await exchangeCode(code);
+
+  // Make sure the number really belongs to the account the owner just authorised.
+  const numbers = await graph('GET', `${wabaId}/phone_numbers`, { token, query: { fields: 'id,display_phone_number,verified_name' } });
+  const num = (numbers.data || []).find((n) => String(n.id) === phoneNumberId);
+  if (!num) throw httpError(400, 'That phone number is not part of the WhatsApp account you authorised');
+
+  // Receive this account's webhooks in our app.
+  await graph('POST', `${wabaId}/subscribed_apps`, { token });
+
+  const warnings = [];
+  if (coexistence) {
+    // Ask Meta to sync the Business app's contacts and recent chat history (allowed within 24h of onboarding).
+    for (const syncType of ['smb_app_state_sync', 'history']) {
+      try { await graph('POST', `${phoneNumberId}/smb_app_data`, { token, body: { messaging_product: 'whatsapp', sync_type: syncType } }); }
+      catch (e) { warnings.push(`${syncType}: ${e.message}`); }
+    }
+  }
+
+  Object.entries({
+    phoneNumberId, wabaId,
+    displayPhone: num.display_phone_number || '', verifiedName: num.verified_name || '',
+    mode: coexistence ? 'coexistence' : 'cloud', connectedAt: new Date(), accessToken: encrypt(token),
+  }).forEach(([k, v]) => req.business.set(`waCloud.${k}`, v));
+  await req.business.save();
+  if (warnings.length) console.warn('[whatsapp] connected with warnings:', warnings.join(' | '));
+  res.json({ ok: true, displayPhone: num.display_phone_number, verifiedName: num.verified_name, warnings });
+});
+
+r.post('/whatsapp/disconnect', ...auth, async (req, res) => {
+  const w = req.business.waCloud || {};
+  if (w.accessToken && w.wabaId) {
+    try { await graph('DELETE', `${w.wabaId}/subscribed_apps`, { token: decrypt(w.accessToken) }); }
+    catch (e) { console.warn('[whatsapp] could not unsubscribe on disconnect:', e.message); }
+  }
+  for (const k of ['phoneNumberId', 'wabaId', 'displayPhone', 'verifiedName', 'mode', 'accessToken']) req.business.set(`waCloud.${k}`, '');
+  req.business.set('waCloud.connectedAt', null);
+  req.business.set('waCloud.autoReply.enabled', false);
+  await req.business.save();
+  res.json({ ok: true });
 });
 
 // One row per customer chat, newest first.

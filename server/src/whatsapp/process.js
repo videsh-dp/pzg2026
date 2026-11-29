@@ -53,7 +53,7 @@ async function handleOne(e) {
   const decision = decideAutoReply({ now: Date.now(), settings: biz.waCloud?.autoReply, prior });
   if (!decision) return;
   const text = fillBusiness(decision.text, biz);
-  const id = await sendText(e.phoneNumberId, e.waId, text);
+  const id = await sendText(biz, e.waId, text);
   await WaMessage.create({
     businessId, customerId: customer._id, direction: 'out', source: 'auto', type: 'text', text,
     waMessageId: id || undefined, status: 'sent', at: new Date(),

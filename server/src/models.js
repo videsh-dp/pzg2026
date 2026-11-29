@@ -29,6 +29,15 @@ export const User = model(
   )
 );
 
+const businessJSON = {
+  ...toJSON,
+  transform(d, r) {
+    toJSON.transform(d, r);
+    if (r.waCloud) delete r.waCloud.accessToken;
+    return r;
+  },
+};
+
 export const Business = model(
   'Business',
   new Schema(
@@ -42,6 +51,12 @@ export const Business = model(
       // WhatsApp Cloud API (beta). phoneNumberId links incoming webhooks to this business.
       waCloud: {
         phoneNumberId: { type: String, trim: true, default: '', index: true },
+        wabaId: { type: String, default: '' },
+        displayPhone: { type: String, default: '' },
+        verifiedName: { type: String, default: '' },
+        mode: { type: String, enum: ['', 'test', 'coexistence', 'cloud'], default: '' },
+        connectedAt: { type: Date, default: null },
+        accessToken: { type: String, default: '' }, // encrypted (secretbox.js); never sent to the browser
         autoReply: {
           enabled: { type: Boolean, default: false },
           welcome: { type: String, default: DEFAULT_WELCOME },
@@ -51,7 +66,7 @@ export const Business = model(
         },
       },
     },
-    opts
+    { ...opts, toJSON: businessJSON }
   )
 );
 

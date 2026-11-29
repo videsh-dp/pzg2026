@@ -81,9 +81,29 @@ Customers' WhatsApp messages arrive in the **Inbox** tab, new chats get an insta
 
 The API terminal logs each step with a `[whatsapp]` prefix (new customer, auto-reply sent, rejected signature, unknown phone number ID).
 
-**Connecting a real number later:** use a spare, business-only number on the WhatsApp Business app and connect it with **Embedded Signup + coexistence** (next step to build). Don't add it via "API Setup → Add phone number", which moves it to API-only and the phone app stops working.
+**Connecting a real number:** see the next section. Don't add a real number via "API Setup → Add phone number": that moves it to API-only and the phone app stops working on it.
 
-**Logic tests:** `npm test -w server` (signature check, payload parsing, auto-reply rules).
+**Tests:** `npm test` (server: signature check, payload parsing, auto-reply rules, token encryption; client: signup message parsing).
+
+## Connect a real WhatsApp Business number (Embedded Signup + coexistence)
+
+Settings → **WhatsApp automation** → **Connect WhatsApp Business**. The owner logs in with Facebook, picks or creates his WhatsApp business account, and (coexistence) scans a QR code from his **WhatsApp Business app**. His phone app keeps working, his chats sync into the Inbox, and PingZest gets his own token (encrypted in MongoDB).
+
+**One-time Meta setup for PingZest** (in your Meta app):
+1. Add the products **WhatsApp** and **Facebook Login for Business**.
+2. **Facebook Login for Business → Configurations → Create configuration:** choose the **WhatsApp Embedded Signup** login variation, select WhatsApp accounts as the asset, and the permissions `whatsapp_business_management` and `whatsapp_business_messaging`. Copy the **Configuration ID**.
+3. **Facebook Login for Business → Settings:** turn on *Login with the JavaScript SDK* and add your app's address to *Allowed domains*. Facebook login wants HTTPS, so for local testing open the app through a tunnel to the React app: `cloudflared tunnel --url http://localhost:5173` and use that `https://….trycloudflare.com` address (Vite already allows it; `/api` is proxied).
+4. **server/.env:** `META_APP_ID` (App settings → Basic), `WA_ES_CONFIG_ID` (step 2), `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, and a new `TOKEN_ENC_KEY`:
+   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+5. **Webhook** (as in the test-number section) with fields **messages** and **smb_message_echoes**. `history` and `smb_app_state_sync` can be subscribed too; they're logged and ignored for now.
+
+**What happens on Connect:** the browser gets a short-lived code plus the phone number ID and account ID from Meta → the server swaps the code for the business's token, checks the number belongs to that account, subscribes the account to PingZest's webhook, and (coexistence) asks Meta to sync the Business app's contacts and recent chats.
+
+**Who can connect:**
+- While your Meta app is in **development mode**, only people with a role on the app (admin, developer, tester) can finish signup. Fine for your own number and Sunny Tours (add the owner as a tester).
+- To let any business connect: **Meta business verification** (Udyam is accepted), become a **Tech Provider**, and pass **App Review** for advanced access to both permissions.
+
+**Coexistence needs:** a recent WhatsApp Business app on the phone, a number already active there, and the app opened at least once every 13 days. Use a business-only number. Groups, calls and the catalog stay in the phone app.
 
 ## Production-style run (one process)
 
@@ -107,7 +127,8 @@ npm start       # API on :4000 also serves the React app
 | POST | `/reviews` | record the Google review count |
 | POST / GET | `/photos?bookingId=`, `/photos/:id` | private vehicle photos |
 | GET / POST | `/whatsapp/webhook` | Meta webhook (verify + events, signed; no login) |
-| GET | `/whatsapp/status` | is the server configured for WhatsApp |
+| GET | `/whatsapp/status` | WhatsApp setup and connection status |
+| POST | `/whatsapp/connect`, `/whatsapp/disconnect` | Embedded Signup result → link number / unlink |
 | GET | `/inbox`, `/inbox/:customerId` | WhatsApp chats list and one chat |
 | GET | `/health` | API + DB status |
 
@@ -115,7 +136,8 @@ Every query is scoped to the logged-in owner's business.
 
 ## Not in this version yet
 
-- Embedded Signup with coexistence (connecting a real business number from the app); scheduled template reminders. Auto-reply and inbox work with Meta's test number
+- Scheduled template reminders (automatic, paid utility templates)
+- Handling `history` / `smb_app_state_sync` webhooks (synced past chats and contacts)
 - Google Business Profile API (automatic review counts, review replies)
 - Customer licence/ID document storage (only "licence checked" + licence number for now)
 - Staff accounts (one owner login per business)

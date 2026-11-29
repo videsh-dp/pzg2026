@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { runEmbeddedSignup } from './esignup.js';
 import { api } from './api.js';
 import { Photo, StatusChip, VehicleTag } from './components.jsx';
 import {
@@ -479,42 +480,98 @@ function WhatsAppSettings({ ctx }) {
   const w = ctx.data.business.waCloud || {};
   const a = w.autoReply || {};
   const [status, setStatus] = useState(null);
-  useEffect(() => { ctx.api.get('/whatsapp/status').then(setStatus).catch(() => setStatus(null)); }, [ctx.api]);
+  const [busy, setBusy] = useState(false);
+  const [coexist, setCoexist] = useState(true);
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [open, setOpen] = useState(!w.phoneNumberId); // starts open until connected; then the owner decides
+  const loadStatus = useCallback(() => ctx.api.get('/whatsapp/status').then(setStatus).catch(() => setStatus(null)), [ctx.api]);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+  const conn = status?.connection || {};
+  const connected = !!conn.phoneNumberId;
 
-  async function submit(e) {
+  async function connect() {
+    setBusy(true);
+    try {
+      const r = await runEmbeddedSignup({ appId: status.appId, configId: status.configId, version: status.graphVersion, coexistence: coexist });
+      const ok = await ctx.run(() => ctx.api.post('/whatsapp/connect', r), 'WhatsApp connected');
+      if (ok) await loadStatus();
+    } catch (e) {
+      ctx.toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function disconnect() {
+    if (!confirmOff) { setConfirmOff(true); return; }
+    if (await ctx.run(() => ctx.api.post('/whatsapp/disconnect'), 'WhatsApp disconnected')) { setConfirmOff(false); await loadStatus(); }
+  }
+  async function saveTestNumber(e) {
+    e.preventDefault();
+    const id = new FormData(e.currentTarget).get('phoneNumberId');
+    if (await ctx.run(() => ctx.api.patch('/business', { waCloud: { phoneNumberId: id } }), 'Test number saved')) await loadStatus();
+  }
+  async function saveReplies(e) {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.currentTarget));
     await ctx.run(() => ctx.api.patch('/business', {
-      waCloud: {
-        phoneNumberId: d.phoneNumberId,
-        autoReply: { enabled: !!d.enabled, welcome: d.welcome, night: d.night, nightFrom: Number(d.nightFrom), nightTo: Number(d.nightTo) },
-      },
-    }), 'WhatsApp settings saved');
+      waCloud: { autoReply: { enabled: !!d.enabled, welcome: d.welcome, night: d.night, nightFrom: Number(d.nightFrom), nightTo: Number(d.nightTo) } },
+    }), 'Auto-reply settings saved');
   }
 
   return (
-    <details className="more">
+    <details className="more" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>WhatsApp automation (beta)</summary>
-      {status && !status.serverReady && (
-        <p className="warn">Server not set up yet: add {status.missing.join(', ')} to server/.env and restart.</p>
-      )}
-      {status?.serverReady && <p className="meta">Server is ready. Webhook URL: <code>https://&lt;your-tunnel&gt;/api/whatsapp/webhook</code></p>}
-      <form onSubmit={submit}>
-        <label htmlFor="wpid">Phone number ID (from Meta → WhatsApp → API Setup)</label>
-        <input id="wpid" name="phoneNumberId" inputMode="numeric" defaultValue={w.phoneNumberId} placeholder="e.g. 123456789012345" autoComplete="off" />
-        <label className="check" style={{ marginTop: 14 }}><input type="checkbox" name="enabled" defaultChecked={!!a.enabled} /> Send instant auto-replies</label>
-        <p className="meta" style={{ margin: '4px 0 0' }}>Replies once to a new chat, and at night. Stays quiet once you reply from your phone. Turn off the WhatsApp Business app's own greeting and away messages to avoid double replies.</p>
-        <label htmlFor="wwel">Welcome message</label>
-        <textarea id="wwel" name="welcome" defaultValue={a.welcome} />
-        <label htmlFor="wnight">Night message</label>
-        <textarea id="wnight" name="night" defaultValue={a.night} />
-        <div className="two">
-          <div><label htmlFor="wnf">Night from (hour)</label><input id="wnf" name="nightFrom" type="number" min="0" max="23" defaultValue={a.nightFrom ?? 22} /></div>
-          <div><label htmlFor="wnt">Night until (hour)</label><input id="wnt" name="nightTo" type="number" min="0" max="23" defaultValue={a.nightTo ?? 7} /></div>
+
+      {connected ? (
+        <div className="card connected">
+          <div className="name">{conn.mode === 'test' ? 'Meta test number' : (conn.displayPhone || 'WhatsApp connected')}</div>
+          <div className="meta">
+            {conn.verifiedName ? conn.verifiedName + ' · ' : ''}
+            {conn.mode === 'coexistence' ? 'Phone app keeps working' : conn.mode === 'test' ? `Phone number ID ${conn.phoneNumberId}` : 'Cloud API only'}
+            {conn.connectedAt ? ' · since ' + fmt(conn.connectedAt) : ''}
+          </div>
+          <button className="linkbtn danger" onClick={disconnect}>{confirmOff ? 'Tap again to disconnect' : 'Disconnect WhatsApp'}</button>
         </div>
-        <p className="meta">Use {'{business}'} for your business name.</p>
-        <div className="btns"><button className="btn full">Save WhatsApp settings</button></div>
-      </form>
+      ) : status?.signupReady ? (
+        <>
+          <p className="meta" style={{ marginTop: 0 }}>Connect your business number so customer chats arrive in the Inbox and PingZest can reply instantly. You log in with Facebook and confirm with a QR code from your WhatsApp Business app.</p>
+          <label className="check"><input type="checkbox" checked={coexist} onChange={(e) => setCoexist(e.target.checked)} /> I use the WhatsApp Business app on this number and want to keep using it</label>
+          <div className="btns"><button className="btn wa full" disabled={busy} onClick={connect}>{busy ? 'Connecting…' : 'Connect WhatsApp Business'}</button></div>
+          <p className="meta">Use a number you use only for business: chats on it will appear in PingZest.</p>
+        </>
+      ) : status ? (
+        <p className="warn">The Connect button needs server setup: add {status.missing.join(', ')} to server/.env and restart.</p>
+      ) : null}
+
+      {!connected && (
+        <details className="more">
+          <summary>Developer: use Meta's test number</summary>
+          {!status?.testTokenSet && <p className="meta">Set WA_ACCESS_TOKEN in server/.env first.</p>}
+          <form onSubmit={saveTestNumber}>
+            <label htmlFor="wpid">Phone number ID (Meta → WhatsApp → API Setup)</label>
+            <input id="wpid" name="phoneNumberId" inputMode="numeric" placeholder="e.g. 123456789012345" autoComplete="off" />
+            <div className="btns"><button className="btn full">Use test number</button></div>
+          </form>
+        </details>
+      )}
+
+      {connected && (
+        <form onSubmit={saveReplies}>
+          <h3 style={{ marginTop: 16 }}>Auto-replies</h3>
+          <label className="check"><input type="checkbox" name="enabled" defaultChecked={!!a.enabled} /> Send instant auto-replies</label>
+          <p className="meta" style={{ margin: '4px 0 0' }}>Replies once to a new chat, and at night. Stays quiet once you reply from your phone. Turn off the WhatsApp Business app's own greeting and away messages to avoid double replies.</p>
+          <label htmlFor="wwel">Welcome message</label>
+          <textarea id="wwel" name="welcome" defaultValue={a.welcome} />
+          <label htmlFor="wnight">Night message</label>
+          <textarea id="wnight" name="night" defaultValue={a.night} />
+          <div className="two">
+            <div><label htmlFor="wnf">Night from (hour)</label><input id="wnf" name="nightFrom" type="number" min="0" max="23" defaultValue={a.nightFrom ?? 22} /></div>
+            <div><label htmlFor="wnt">Night until (hour)</label><input id="wnt" name="nightTo" type="number" min="0" max="23" defaultValue={a.nightTo ?? 7} /></div>
+          </div>
+          <p className="meta">Use {'{business}'} for your business name.</p>
+          <div className="btns"><button className="btn full">Save auto-replies</button></div>
+        </form>
+      )}
     </details>
   );
 }
