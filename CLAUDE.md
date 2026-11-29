@@ -9,6 +9,7 @@ A WhatsApp-first owner app for small vehicle-rental businesses in Goa (cars, bik
 - npm workspaces monorepo: `server/` (Node 20+, Express 5, Mongoose 8, JWT, ESM) and `client/` (React 19 + Vite 6).
 - MongoDB. Connection string lives only in `server/.env` (git-ignored). Never commit secrets.
 - Dev: `npm install` → `cp server/.env.example server/.env` → `npm run seed` (optional) → `npm run dev` (API :4000, app :5173, Vite proxies `/api`).
+- HTTPS for Facebook login / webhooks: `npm run dev:https` (self-signed, https://localhost:5173) or one fixed ngrok domain to :5173 (Vite proxies `/api`, so the webhook is `https://<domain>/api/whatsapp/webhook`).
 - Prod-style: `npm run build && npm start` (API serves `client/dist`).
 - Demo login after seed: `demo@pingzest.local` / `demo1234`.
 

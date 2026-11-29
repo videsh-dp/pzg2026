@@ -39,6 +39,7 @@ Then:
 ```bash
 npm run seed   # optional: demo account with sample bookings
 npm run dev    # starts API (:4000) and React app (:5173) together
+# npm run dev:https  → same, with the app on https://localhost:5173
 ```
 
 Open **http://localhost:5173**
@@ -61,6 +62,35 @@ Open **http://localhost:5173**
 7. **Reviews tab**: weekly review count, review QR (paste your Google review link in Settings), WhatsApp-chat link + QR for the Google listing
 8. **Settings**: business details and editable message templates
 
+## HTTPS on your laptop (for Facebook login and Meta webhooks)
+
+Everything runs locally, but two things need HTTPS: **Facebook login** (the Connect WhatsApp button) and **Meta's webhooks** (Meta has to reach your laptop from the internet). Pick one:
+
+### Option A: one fixed ngrok domain (recommended, covers both)
+The React app forwards `/api` to the server, so a single tunnel to port 5173 serves the app **and** the webhook.
+
+1. Sign up free at ngrok.com, install it, and run `ngrok config add-authtoken <your-token>` (from the ngrok dashboard).
+2. In the ngrok dashboard → **Domains**, claim your free static domain, e.g. `pingzest-dev.ngrok-free.app`.
+3. Run the app normally and the tunnel in a second terminal:
+   ```bash
+   npm run dev
+   ngrok http --url=pingzest-dev.ngrok-free.app 5173
+   ```
+4. Use **one address everywhere**, and it never changes:
+   - Open the app: `https://pingzest-dev.ngrok-free.app`
+   - Meta webhook callback: `https://pingzest-dev.ngrok-free.app/api/whatsapp/webhook`
+   - Facebook Login for Business → Allowed domains: `https://pingzest-dev.ngrok-free.app`
+
+ngrok's free plan shows a one-time "You are about to visit" page in browsers; click **Visit Site**. Meta's webhook calls are not affected.
+
+### Option B: HTTPS only on localhost (Facebook login, no webhooks)
+```bash
+npm run dev:https
+```
+Opens `https://localhost:5173` with a self-signed certificate. Your browser warns once; choose **Advanced → Proceed**. Add `https://localhost:5173` to Facebook Login's allowed domains. Webhooks still need a tunnel (Option A, or `cloudflared tunnel --url http://localhost:4000`, whose address changes on every restart).
+
+**While testing locally:** keep the laptop awake and the tunnel running, or chats and auto-replies will be delayed. For daily use by a real business, host it (later step).
+
 ## WhatsApp automation (beta): try it with Meta's free test number
 
 Customers' WhatsApp messages arrive in the **Inbox** tab, new chats get an instant auto-reply, and chats that start with "Hi, I found you on Google…" are tagged **Google**. The owner keeps replying from his WhatsApp Business app; PingZest stays quiet once he replies.
@@ -70,12 +100,8 @@ Customers' WhatsApp messages arrive in the **Inbox** tab, new chats get an insta
 1. **Meta app** (free): developers.facebook.com → My Apps → Create app (Business) → add **WhatsApp**. You get a **test number** and its **Phone number ID** (WhatsApp → API Setup). Add your own phone as a recipient there.
 2. **Token and secret:** create a **System user** in business.facebook.com → Business settings → System users, assign the app, and generate a token with `whatsapp_business_messaging` and `whatsapp_business_management`. The **App secret** is in App settings → Basic.
 3. **server/.env:** fill in `WA_ACCESS_TOKEN`, `WA_APP_SECRET`, and a `WA_VERIFY_TOKEN` of your choice. Restart `npm run dev`.
-4. **Public URL for your laptop** (Meta must reach your webhook over HTTPS). Use a tunnel, e.g. [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/):
-   ```bash
-   cloudflared tunnel --url http://localhost:4000
-   ```
-   It prints a `https://….trycloudflare.com` address (it changes each time you restart it).
-5. **Meta → WhatsApp → Configuration → Webhook:** Callback URL `https://<tunnel>/api/whatsapp/webhook`, Verify token = your `WA_VERIFY_TOKEN` → Verify and save. Under webhook fields, subscribe to **messages** (and **smb_message_echoes** once you connect a real number with coexistence).
+4. **Public HTTPS URL for your laptop:** set up the fixed ngrok domain from the HTTPS section above.
+5. **Meta → WhatsApp → Configuration → Webhook:** Callback URL `https://<your-ngrok-domain>/api/whatsapp/webhook`, Verify token = your `WA_VERIFY_TOKEN` → Verify and save. Under webhook fields, subscribe to **messages** (and **smb_message_echoes** once you connect a real number with coexistence).
 6. **In the app:** Settings → **WhatsApp automation (beta)** → paste the Phone number ID → tick **Send instant auto-replies** → Save.
 7. **Test:** from your phone, message the test number "Hi, I found you on Google. I need a car from 2 Dec to 5 Dec". You should get the welcome reply, and the chat appears in **Inbox → WhatsApp chats** tagged Google. Tap it → **Create booking from this chat**.
 
@@ -92,7 +118,7 @@ Settings → **WhatsApp automation** → **Connect WhatsApp Business**. The owne
 **One-time Meta setup for PingZest** (in your Meta app):
 1. Add the products **WhatsApp** and **Facebook Login for Business**.
 2. **Facebook Login for Business → Configurations → Create configuration:** choose the **WhatsApp Embedded Signup** login variation, select WhatsApp accounts as the asset, and the permissions `whatsapp_business_management` and `whatsapp_business_messaging`. Copy the **Configuration ID**.
-3. **Facebook Login for Business → Settings:** turn on *Login with the JavaScript SDK* and add your app's address to *Allowed domains*. Facebook login wants HTTPS, so for local testing open the app through a tunnel to the React app: `cloudflared tunnel --url http://localhost:5173` and use that `https://….trycloudflare.com` address (Vite already allows it; `/api` is proxied).
+3. **Facebook Login for Business → Settings:** turn on *Login with the JavaScript SDK* and add your app's HTTPS address to *Allowed domains*: your ngrok domain (Option A) or `https://localhost:5173` (Option B, `npm run dev:https`).
 4. **server/.env:** `META_APP_ID` (App settings → Basic), `WA_ES_CONFIG_ID` (step 2), `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, and a new `TOKEN_ENC_KEY`:
    `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
 5. **Webhook** (as in the test-number section) with fields **messages** and **smb_message_echoes**. `history` and `smb_app_state_sync` can be subscribed too; they're logged and ignored for now.

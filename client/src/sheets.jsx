@@ -534,6 +534,9 @@ function WhatsAppSettings({ ctx }) {
         </div>
       ) : status?.signupReady ? (
         <>
+          {window.location.protocol !== 'https:' && (
+            <p className="warn">Facebook login needs HTTPS. Open the app with <code>npm run dev:https</code> or through your ngrok address.</p>
+          )}
           <p className="meta" style={{ marginTop: 0 }}>Connect your business number so customer chats arrive in the Inbox and PingZest can reply instantly. You log in with Facebook and confirm with a QR code from your WhatsApp Business app.</p>
           <label className="check"><input type="checkbox" checked={coexist} onChange={(e) => setCoexist(e.target.checked)} /> I use the WhatsApp Business app on this number and want to keep using it</label>
           <div className="btns"><button className="btn wa full" disabled={busy} onClick={connect}>{busy ? 'Connecting…' : 'Connect WhatsApp Business'}</button></div>

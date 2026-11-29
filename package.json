@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n api,web -c magenta,cyan \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev:https": "concurrently -k -n api,web -c magenta,cyan \"npm run dev -w server\" \"npm run dev:https -w client\"",
     "seed": "npm run seed -w server",
     "build": "npm run build -w client",
     "start": "npm run start -w server",
