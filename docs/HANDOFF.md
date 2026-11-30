@@ -44,8 +44,16 @@ A **WhatsApp-native operations tool for small rental businesses**, with reviews 
 - An earlier single-file prototype (localStorage) was published as a claude.ai artifact for demo purposes; this repo replaces it.
 - A Supabase variant was started and **abandoned** in favour of local Node + MongoDB. Later hosting: Render/Railway/VPS + MongoDB Atlas (Supabase doesn't host Node/Mongo).
 
+- **WhatsApp automation (30 Nov 2026):**
+  - Cloud API webhook, auto-replies and Inbox.
+  - Embedded Signup with coexistence.
+  - **Automatic booking messages:** confirmation, licence form, pickup/return reminders, refund, review request. The scheduler uses free text inside the 24h window and utility templates outside it, keeps quiet hours, and never sends the same message twice.
+  - **WhatsApp Flows:** a booking form with live prices that creates an Enquiry, and a licence form whose details are deleted 30 days after the trip, through the encrypted endpoint `/api/whatsapp/flow`.
+  - **One-tap setup:** creates the forms and templates on the WABA.
+  - See the README section "Automatic booking messages and WhatsApp forms".
+
 ## 6. Test status
-- Server: **syntax-checked only**. It was never run against MongoDB, because packages couldn't be installed in the chat sandbox. The first `npm run dev` is the real test, so expect small fixes.
+- Server: it starts and connects to MongoDB Atlas (`/api/health` checked on 30 Nov 2026). `npm test` covers the pure logic: signatures, webhook parsing, auto-replies, token encryption, automatic message timing, template params, Flow JSON, forms encryption and form checks. **Not yet tested end to end:** the API routes against a database, and a real Meta round trip (templates approved, forms published, messages delivered). That comes next.
 - Client: bundled and click-tested end to end against a mocked API (sign up → setup → booking → pickup with photo → return → review request → closed; review count; settings). No console errors.
 
 ## 7. Next steps (in order)

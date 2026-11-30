@@ -6,3 +6,6 @@ dist/
 *.log
 .DS_Store
 .vscode/
+
+# WhatsApp forms private key (npm run flow-keys)
+server/keys/

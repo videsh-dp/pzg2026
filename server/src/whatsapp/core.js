@@ -19,7 +19,9 @@ export function messageText(m) {
   switch (m?.type) {
     case 'text': return m.text?.body || '';
     case 'button': return m.button?.text || '';
-    case 'interactive': return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '[Reply]';
+    case 'interactive':
+      if (m.interactive?.type === 'nfm_reply') return '[Form] ' + (flowReply(m)?.form === 'verify' ? 'Licence details sent' : 'Booking request sent');
+      return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '[Reply]';
     case 'image': return '[Photo]' + (m.image?.caption ? ' ' + m.image.caption : '');
     case 'video': return '[Video]' + (m.video?.caption ? ' ' + m.video.caption : '');
     case 'document': return '[Document]' + (m.document?.filename ? ' ' + m.document.filename : '');
@@ -32,10 +34,22 @@ export function messageText(m) {
   }
 }
 
+// A finished WhatsApp form: interactive.nfm_reply.response_json is a JSON string with flow_token + the answers.
+export function flowReply(m) {
+  const raw = m?.interactive?.type === 'nfm_reply' ? m.interactive.nfm_reply?.response_json : null;
+  if (!raw) return null;
+  try {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return data && typeof data === 'object' && data.flow_token ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 const tsToDate = (ts) => (ts ? new Date(Number(ts) * 1000) : new Date());
 
 // Flatten a webhook payload into simple events:
-//   { kind: 'in' }     a customer messaged the business
+//   { kind: 'in' }     a customer messaged the business (with `flow` when it is a finished form)
 //   { kind: 'echo' }   the owner sent a message from the WhatsApp Business app (coexistence)
 //   { kind: 'status' } delivery/read status of a message we sent through the API
 export function parseWebhook(body) {
@@ -48,7 +62,10 @@ export function parseWebhook(body) {
         const names = Object.fromEntries((v.contacts || []).map((c) => [c.wa_id, c.profile?.name || '']));
         for (const m of v.messages || []) {
           if (m.type === 'reaction' || m.type === 'unsupported' || m.type === 'system') continue;
-          events.push({ kind: 'in', phoneNumberId, waId: m.from, name: names[m.from] || '', id: m.id, at: tsToDate(m.timestamp), type: m.type, text: messageText(m) });
+          const ev = { kind: 'in', phoneNumberId, waId: m.from, name: names[m.from] || '', id: m.id, at: tsToDate(m.timestamp), type: m.type, text: messageText(m) };
+          const flow = flowReply(m);
+          if (flow) ev.flow = flow;
+          events.push(ev);
         }
         for (const s of v.statuses || []) {
           events.push({ kind: 'status', phoneNumberId, id: s.id, status: s.status, waId: s.recipient_id });

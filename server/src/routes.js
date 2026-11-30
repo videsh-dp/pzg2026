@@ -8,6 +8,13 @@ import { signToken, requireUser, requireBusiness } from './auth.js';
 import { normPhone, httpError, daysBetween, pick, SAMPLE_FLEET } from './util.js';
 import { encrypt, decrypt, hasKey } from './secretbox.js';
 import { graph, graphVersion, exchangeCode } from './whatsapp/graph.js';
+import { env, missingEnv } from './env.js';
+import { cleanAutomation } from './whatsapp/automation.js';
+import { sendBookingMessage, sendBookingForm } from './whatsapp/outbox.js';
+import { setupBusiness, listTemplates, flowEndpointUrl } from './whatsapp/setup.js';
+import { flowKeyReady } from './whatsapp/flowkeys.js';
+import { wabaFor } from './whatsapp/send.js';
+import { kickScheduler } from './whatsapp/scheduler.js';
 
 const r = Router();
 const auth = [requireUser, requireBusiness];
@@ -80,6 +87,9 @@ r.patch('/business', ...auth, async (req, res) => {
       for (const k of ['nightFrom', 'nightTo']) if (a[k] !== undefined) a[k] = Math.min(23, Math.max(0, Math.round(Number(a[k]) || 0)));
       for (const [k, val] of Object.entries(a)) req.business.set(`waCloud.autoReply.${k}`, val);
     }
+  }
+  if (req.body?.automation) {
+    for (const [k, val] of Object.entries(cleanAutomation(req.body.automation))) req.business.set(`automation.${k}`, val);
   }
   Object.assign(req.business, up);
   if (up.templates) req.business.markModified('templates');
@@ -167,6 +177,7 @@ r.post('/bookings', ...auth, async (req, res) => {
     businessId, customerId: customer._id, vehicleId: vehicle._id, startAt, endAt, status,
     pickupPoint: b.pickupPoint, amount, deposit: Number(b.deposit || 0),
   });
+  kickScheduler();
   res.status(201).json(booking);
 });
 
@@ -187,6 +198,7 @@ r.patch('/bookings/:id', ...auth, async (req, res) => {
   Object.assign(booking, up);
   if (booking.endAt <= booking.startAt) throw httpError(400, 'Return must be after pickup');
   await booking.save();
+  kickScheduler();
   res.json(booking);
 });
 
@@ -218,21 +230,24 @@ r.post('/reviews', ...auth, async (req, res) => {
 
 // ───────────── WhatsApp inbox (Cloud API, beta) ─────────────
 
-const missingEnv = (obj) => Object.entries(obj).filter(([, v]) => !v).map(([k]) => k);
-
 r.get('/whatsapp/status', ...auth, async (req, res) => {
-  const { WA_ACCESS_TOKEN, WA_APP_SECRET, WA_VERIFY_TOKEN, META_APP_ID, WA_ES_CONFIG_ID, TOKEN_ENC_KEY } = process.env;
   const w = req.business.waCloud || {};
-  const webhookMissing = missingEnv({ WA_APP_SECRET, WA_VERIFY_TOKEN });
-  const signupMissing = missingEnv({ META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET, TOKEN_ENC_KEY: hasKey(TOKEN_ENC_KEY) ? 'ok' : '' });
+  const webhookMissing = missingEnv('WA_APP_SECRET', 'WA_VERIFY_TOKEN');
+  const signupMissing = [...missingEnv('META_APP_ID', 'WA_ES_CONFIG_ID', 'WA_APP_SECRET'), ...(hasKey(env('TOKEN_ENC_KEY')) ? [] : ['TOKEN_ENC_KEY'])];
+  const formsMissing = [...missingEnv('PUBLIC_BASE_URL', 'WA_APP_SECRET'), ...(flowKeyReady() ? [] : ['WA_FLOW_PRIVATE_KEY_FILE'])];
+  const testMissing = w.mode === 'test' ? missingEnv('WA_ACCESS_TOKEN', 'WA_TEST_WABA_ID') : [];
   res.json({
     webhookReady: webhookMissing.length === 0,
     signupReady: signupMissing.length === 0,
+    formsReady: formsMissing.length === 0,
     missing: [...new Set([...webhookMissing, ...signupMissing])],
-    testTokenSet: !!WA_ACCESS_TOKEN,
-    appId: META_APP_ID || '',
-    configId: WA_ES_CONFIG_ID || '',
+    formsMissing: [...new Set([...formsMissing, ...testMissing])],
+    testTokenSet: !!env('WA_ACCESS_TOKEN'),
+    appId: env('META_APP_ID'),
+    configId: env('WA_ES_CONFIG_ID'),
     graphVersion: graphVersion(),
+    flowEndpoint: flowEndpointUrl(),
+    wabaId: wabaFor(req.business),
     connection: {
       phoneNumberId: w.phoneNumberId || '', wabaId: w.wabaId || '', displayPhone: w.displayPhone || '',
       verifiedName: w.verifiedName || '', mode: w.mode || '', connectedAt: w.connectedAt || null,
@@ -243,8 +258,7 @@ r.get('/whatsapp/status', ...auth, async (req, res) => {
 
 // Embedded Signup finished in the browser: swap the code for the business's token and link the number.
 r.post('/whatsapp/connect', ...auth, async (req, res) => {
-  const { META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET, TOKEN_ENC_KEY } = process.env;
-  if (missingEnv({ META_APP_ID, WA_ES_CONFIG_ID, WA_APP_SECRET }).length || !hasKey(TOKEN_ENC_KEY)) {
+  if (missingEnv('META_APP_ID', 'WA_ES_CONFIG_ID', 'WA_APP_SECRET').length || !hasKey(env('TOKEN_ENC_KEY'))) {
     throw httpError(503, 'WhatsApp signup is not set up on the server yet');
   }
   const code = String(req.body?.code || '');
@@ -291,11 +305,41 @@ r.post('/whatsapp/disconnect', ...auth, async (req, res) => {
     try { await graph('DELETE', `${w.wabaId}/subscribed_apps`, { token: decrypt(w.accessToken) }); }
     catch (e) { console.warn('[whatsapp] could not unsubscribe on disconnect:', e.message); }
   }
-  for (const k of ['phoneNumberId', 'wabaId', 'displayPhone', 'verifiedName', 'mode', 'accessToken']) req.business.set(`waCloud.${k}`, '');
+  for (const k of ['phoneNumberId', 'wabaId', 'displayPhone', 'verifiedName', 'mode', 'accessToken', 'flows.booking', 'flows.verify']) req.business.set(`waCloud.${k}`, '');
   req.business.set('waCloud.connectedAt', null);
+  req.business.set('waCloud.setupAt', null);
   req.business.set('waCloud.autoReply.enabled', false);
+  req.business.set('automation.enabled', false);
   await req.business.save();
   res.json({ ok: true });
+});
+
+// Create the message templates and forms on the business's WhatsApp account (safe to run again).
+r.post('/whatsapp/setup', ...auth, async (req, res) => {
+  res.json(await setupBusiness(req.business));
+});
+
+// Approval status of PingZest's templates on this account.
+r.get('/whatsapp/templates', ...auth, async (req, res) => {
+  res.json(await listTemplates(req.business));
+});
+
+// Owner presses Send in the app: one booking message through the Cloud API (template if the 24h window is closed).
+r.post('/whatsapp/send', ...auth, async (req, res) => {
+  const booking = await Booking.findOne({ _id: req.body?.bookingId, businessId: req.business._id });
+  if (!booking) throw httpError(404, 'Booking not found');
+  if (!req.business.waCloud?.phoneNumberId) throw httpError(400, 'Connect WhatsApp first');
+  const m = await sendBookingMessage(req.business, booking, String(req.body?.kind || ''), { via: 'app' });
+  res.status(201).json(m);
+});
+
+// Send the "Check prices" booking form to a customer who messaged in the last 24h.
+r.post('/whatsapp/booking-form', ...auth, async (req, res) => {
+  const customer = await Customer.findOne({ _id: req.body?.customerId, businessId: req.business._id });
+  if (!customer) throw httpError(404, 'Customer not found');
+  if (!req.business.waCloud?.phoneNumberId) throw httpError(400, 'Connect WhatsApp first');
+  await sendBookingForm(req.business, customer, { via: 'app' });
+  res.status(201).json({ ok: true });
 });
 
 // One row per customer chat, newest first.

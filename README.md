@@ -109,7 +109,7 @@ The API terminal logs each step with a `[whatsapp]` prefix (new customer, auto-r
 
 **Connecting a real number:** see the next section. Don't add a real number via "API Setup → Add phone number": that moves it to API-only and the phone app stops working on it.
 
-**Tests:** `npm test` (server: signature check, payload parsing, auto-reply rules, token encryption; client: signup message parsing).
+**Tests:** `npm test` (server: signature check, payload parsing, auto-reply rules, token encryption, automatic message timing, template params, forms encryption and Flow JSON; client: signup message parsing).
 
 ## Connect a real WhatsApp Business number (Embedded Signup + coexistence)
 
@@ -130,6 +130,39 @@ Settings → **WhatsApp automation** → **Connect WhatsApp Business**. The owne
 - To let any business connect: **Meta business verification** (Udyam is accepted), become a **Tech Provider**, and pass **App Review** for advanced access to both permissions.
 
 **Coexistence needs:** a recent WhatsApp Business app on the phone, a number already active there, and the app opened at least once every 13 days. Use a business-only number. Groups, calls and the catalog stay in the phone app.
+
+## Automatic booking messages and WhatsApp forms
+
+Once a number is connected (test number or real), Settings → **WhatsApp automation** has two more parts.
+
+**Message templates & forms → Set up messages & forms** (safe to run again) creates on the business's WhatsApp account:
+- **Two forms (WhatsApp Flows)** that open inside the chat:
+  - **Booking form** (`pingzest_booking_v1`): dates, hourly times, car or bike, pickup point → **live prices** for free vehicles (from the fleet and bookings) → name + offers opt-in → an **Enquiry** booking appears in the app, and the customer gets a thank-you message.
+  - **Licence form** (`pingzest_licence_v1`): name on licence, licence number, valid-until date, consent. It's checked on the server (e.g. expiry before the trip ends is refused) and saved on the booking. It's pre-filled in the pickup checklist and **deleted automatically 30 days after the trip**. No photos are collected.
+- **Six utility templates** (`pz_booking_confirmed`, `pz_pickup_reminder`, `pz_return_reminder`, `pz_deposit_refunded`, `pz_review_request`, `pz_licence_details` with a form button). Meta reviews them, usually within minutes. Status shows under the button.
+
+**Automatic booking messages** (off by default; one switch per message):
+
+| Message | When |
+|---|---|
+| Booking confirmation | as soon as the owner confirms (only bookings confirmed in the last 24h, so switching on never messages old bookings) |
+| Licence form | after confirming, if the licence isn't on file |
+| Pickup reminder | N hours before pickup (default 3); if that's at night, the evening before. Skipped for last-minute bookings |
+| Return reminder | N hours before the vehicle is due back |
+| Deposit refunded | right after the return checklist, if a refund was entered |
+| Google review request | N hours after the return (default 3), never at night, only within 7 days; sent to every customer equally |
+
+- **How each message is sent:** if the customer wrote in the last 24 hours, the owner's own wording goes as free text (free). Otherwise the approved template is used (a paid utility message, about ₹0.15).
+- **Quiet hours** are the auto-reply night hours. Nothing is sent twice, and a message the owner already sent by tap counts as sent.
+- **Every send shows in the booking's message history** as "sent automatically", with delivered/read/failed status.
+- **New chats:** when forms are set up, the welcome auto-reply carries the booking form ("Check prices").
+- **Owner buttons:** **Send booking form** in a chat, and **Send licence form** on a booking (under Other WhatsApp messages).
+
+**Server setup** (in `server/.env`; placeholders in `<angle brackets>` count as not set):
+1. `npm run flow-keys -w server` creates `server/keys/flow-private.pem` (git-ignored). Set `WA_FLOW_PRIVATE_KEY_FILE=keys/flow-private.pem`. Back the key up for production.
+2. `PUBLIC_BASE_URL=https://<your-ngrok-domain>`. WhatsApp calls the forms endpoint at `<PUBLIC_BASE_URL>/api/whatsapp/flow` (signed and encrypted, no login).
+3. For the **test number**, also set `WA_TEST_WABA_ID` (WhatsApp → API Setup → WhatsApp Business Account ID): templates and forms live on that account.
+4. Restart, then press **Set up messages & forms**. The scheduler checks every `AUTOMATION_TICK_SECONDS` (default 60). Set `AUTOMATION=off` on extra server copies so only one sends.
 
 ## Production-style run (one process)
 
@@ -153,7 +186,12 @@ npm start       # API on :4000 also serves the React app
 | POST | `/reviews` | record the Google review count |
 | POST / GET | `/photos?bookingId=`, `/photos/:id` | private vehicle photos |
 | GET / POST | `/whatsapp/webhook` | Meta webhook (verify + events, signed; no login) |
-| GET | `/whatsapp/status` | WhatsApp setup and connection status |
+| GET | `/whatsapp/status` | WhatsApp setup and connection status (incl. what forms still need) |
+| POST | `/whatsapp/flow` | WhatsApp forms endpoint (encrypted, signed; no login) |
+| POST | `/whatsapp/setup` | create forms + templates on the business's WhatsApp account |
+| GET | `/whatsapp/templates` | approval status of PingZest's templates |
+| POST | `/whatsapp/send` | `{ bookingId, kind }` send one booking message now (template if the 24h window is closed) |
+| POST | `/whatsapp/booking-form` | `{ customerId }` send the booking form (24h window only) |
 | POST | `/whatsapp/connect`, `/whatsapp/disconnect` | Embedded Signup result → link number / unlink |
 | GET | `/inbox`, `/inbox/:customerId` | WhatsApp chats list and one chat |
 | GET | `/health` | API + DB status |
@@ -162,8 +200,8 @@ Every query is scoped to the logged-in owner's business.
 
 ## Not in this version yet
 
-- Scheduled template reminders (automatic, paid utility templates)
 - Handling `history` / `smb_app_state_sync` webhooks (synced past chats and contacts)
 - Google Business Profile API (automatic review counts, review replies)
-- Customer licence/ID document storage (only "licence checked" + licence number for now)
+- Customer licence/ID **images** (the licence form collects text details only)
+- Season offers by template (marketing; still a manual tap, opted-in customers only)
 - Staff accounts (one owner login per business)

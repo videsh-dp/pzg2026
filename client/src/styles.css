@@ -106,3 +106,4 @@ a.linkbtn{display:inline-flex;align-items:center;text-decoration:none}
 code{font-size:12px;background:var(--line);padding:1px 5px;border-radius:5px}
 .connected{border-color:var(--sea);background:var(--seabg)}
 .connected .linkbtn.danger{margin-top:6px}
+.log .bad,.log.bad{color:var(--warn)}

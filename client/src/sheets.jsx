@@ -3,7 +3,7 @@ import { runEmbeddedSignup } from './esignup.js';
 import { api } from './api.js';
 import { Photo, StatusChip, VehicleTag } from './components.jsx';
 import {
-  STEPS, TEMPLATES, inr, num, fmt, days, at, toLocalInput, waLink, fillMessage, template, compressImage,
+  STEPS, TEMPLATES, KIND_LABEL, VIA_LABEL, inr, num, fmt, dm, days, at, toLocalInput, waLink, fillMessage, template, compressImage,
   clashes, suggestedMessage,
 } from './util.js';
 
@@ -26,6 +26,27 @@ function Inspection({ title, x }) {
   );
 }
 
+function Licence({ v }) {
+  if (!v) return null;
+  return (
+    <div className="card">
+      <div className="name" style={{ marginBottom: 6 }}>Licence details (from WhatsApp)</div>
+      <dl className="kv">
+        <dt>Name</dt><dd>{v.licName}</dd>
+        <dt>Number</dt><dd>{v.licNo}</dd>
+        <dt>Valid until</dt><dd>{dm(v.licExpiry)} {new Date(v.licExpiry).getFullYear()}</dd>
+      </dl>
+      <p className="meta" style={{ margin: '6px 0 0' }}>Check the original at pickup. Deleted 30 days after the trip.</p>
+    </div>
+  );
+}
+
+function historyLine(m) {
+  const extra = [VIA_LABEL[m.via], m.status === 'failed' ? `failed: ${m.error}` : ['delivered', 'read'].includes(m.status) ? m.status : '']
+    .filter(Boolean).join(' · ');
+  return `${KIND_LABEL[m.kind] || m.kind} · ${fmt(m.sentAt)}${extra ? ' · ' + extra : ''}`;
+}
+
 // ───────────── Booking detail ─────────────
 
 export function BookingSheet({ id, ctx }) {
@@ -43,6 +64,8 @@ export function BookingSheet({ id, ctx }) {
   const setStatus = (status, ok) => ctx.run(() => api.patch(`/bookings/${b.id}`, { status }), ok);
   const d = days(b.startAt, b.endAt);
   const open = !['closed', 'cancelled'].includes(b.status);
+  const canForm = !!biz.waCloud?.flows?.verify && !b.verify && ['enquiry', 'confirmed'].includes(b.status);
+  const sendForm = () => ctx.run(() => api.post('/whatsapp/send', { bookingId: b.id, kind: 'verify' }), 'Licence form sent on WhatsApp');
 
   const next = {
     enquiry: <button className="btn p full" onClick={() => setStatus('confirmed', 'Booking confirmed')}>Confirm booking</button>,
@@ -62,7 +85,7 @@ export function BookingSheet({ id, ctx }) {
   return (
     <>
       <div className="contact">
-        <span className="meta">+{c.phone} · {c.source}</span>
+        <span className="meta">+{c.phone} · {c.source}{b.createdVia === 'whatsapp_form' ? ' · booked on WhatsApp' : ''}</span>
         <a className="btn sm" href={`tel:+${c.phone}`}>Call</a>
         <a className="btn wa sm" target="_blank" rel="noopener noreferrer" href={waLink(c.phone)}>Chat</a>
       </div>
@@ -105,13 +128,16 @@ export function BookingSheet({ id, ctx }) {
               {sent.has(k) ? '✓ ' : ''}{TEMPLATES[k][0]}
             </a>
           ))}
+          {canForm && <button className="btn wa sm" onClick={sendForm}>{sent.has('verify') ? '✓ ' : ''}Send licence form</button>}
         </div>
+        {canForm && <p className="meta">The licence form opens inside WhatsApp. The customer types their licence number and expiry date, and the details appear here.</p>}
       </details>
 
-      {(b.pick || b.ret) && (
-        <details className="more">
-          <summary>Pickup &amp; return checks</summary>
+      {(b.pick || b.ret || b.verify) && (
+        <details className="more" open={!!b.verify && b.status === 'confirmed'}>
+          <summary>Licence, pickup &amp; return checks</summary>
           <div style={{ marginTop: 10 }}>
+            <Licence v={b.verify} />
             <Inspection title="At pickup" x={b.pick} />
             <Inspection title="At return" x={b.ret} />
           </div>
@@ -121,7 +147,7 @@ export function BookingSheet({ id, ctx }) {
       <details className="more">
         <summary>Message history ({history.length})</summary>
         {history.length ? (
-          <ul className="log" style={{ marginTop: 10 }}>{history.slice().reverse().map((m) => <li key={m.id}>{TEMPLATES[m.kind]?.[0] || m.kind} · {fmt(m.sentAt)}</li>)}</ul>
+          <ul className="log" style={{ marginTop: 10 }}>{history.slice().reverse().map((m) => <li key={m.id} className={m.status === 'failed' ? 'bad' : ''}>{historyLine(m)}</li>)}</ul>
         ) : <p className="meta">No messages yet</p>}
       </details>
 
@@ -378,7 +404,7 @@ export function Checklist({ id, kind, ctx }) {
         <>
           <label className="check" style={{ marginTop: 14 }}><input type="checkbox" name="lic" required /> Original driving licence checked</label>
           <label htmlFor="ln">Licence number (optional)</label>
-          <input id="ln" name="licNo" autoComplete="off" />
+          <input id="ln" name="licNo" autoComplete="off" defaultValue={b.verify?.licNo || ''} />
         </>
       ) : (
         <>
@@ -575,7 +601,92 @@ function WhatsAppSettings({ ctx }) {
           <div className="btns"><button className="btn full">Save auto-replies</button></div>
         </form>
       )}
+
+      {connected && <AutomationSettings ctx={ctx} status={status} />}
     </details>
+  );
+}
+
+// ───────────── Automatic booking messages + WhatsApp forms ─────────────
+
+const AUTO_ITEMS = [
+  ['confirm', 'Booking confirmation', 'as soon as you confirm'],
+  ['verify', 'Licence details form', 'after confirming; needs forms set up'],
+  ['pickup', 'Pickup reminder', 'before pickup'],
+  ['ret', 'Return reminder', 'before the vehicle is due back'],
+  ['refund', 'Deposit refunded', 'after the return checklist'],
+  ['review', 'Google review request', 'after the return; needs your review link'],
+];
+const TPL_STATUS = { APPROVED: 'Approved', PENDING: 'Waiting for Meta', REJECTED: 'Rejected', PAUSED: 'Paused', DISABLED: 'Disabled' };
+
+function AutomationSettings({ ctx, status }) {
+  const biz = ctx.data.business;
+  const a = biz.automation || {};
+  const flows = biz.waCloud?.flows || {};
+  const [templates, setTemplates] = useState(null);
+  const [setup, setSetup] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const loadTemplates = useCallback(() => ctx.api.get('/whatsapp/templates').then(setTemplates).catch(() => setTemplates(null)), [ctx.api]);
+  useEffect(() => { if (biz.waCloud?.setupAt) loadTemplates(); }, [biz.waCloud?.setupAt, loadTemplates]);
+
+  async function runSetup() {
+    setBusy(true);
+    let r;
+    const ok = await ctx.run(async () => { r = await ctx.api.post('/whatsapp/setup'); }, 'Setup finished');
+    setBusy(false);
+    if (ok) { setSetup(r); setTemplates(r.templates); }
+  }
+  async function save(e) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.currentTarget));
+    const automation = { enabled: !!d.enabled, bookingForm: !!d.bookingForm, leadHours: Number(d.leadHours), reviewDelayHours: Number(d.reviewDelayHours) };
+    for (const [k] of AUTO_ITEMS) automation[k] = !!d[k];
+    await ctx.run(() => ctx.api.patch('/business', { automation }), 'Automatic messages saved');
+  }
+
+  return (
+    <>
+      <h3 style={{ marginTop: 18 }}>Message templates &amp; forms</h3>
+      <p className="meta" style={{ marginTop: 0 }}>
+        WhatsApp needs approved templates to message customers who have not written in the last 24 hours, and two forms
+        that open inside WhatsApp (booking with live prices, licence details). One tap creates them on your WhatsApp account.
+      </p>
+      {status && !status.formsReady && <p className="warn">Forms need server setup: add {status.formsMissing.join(', ')} to server/.env and restart.</p>}
+      <div className="btns"><button className="btn full" disabled={busy} onClick={runSetup}>{busy ? 'Setting up…' : biz.waCloud?.setupAt ? 'Run setup again' : 'Set up messages & forms'}</button></div>
+      {(flows.booking || flows.verify) && (
+        <p className="meta">Forms: {flows.booking ? '✓ booking' : '✗ booking'} · {flows.verify ? '✓ licence' : '✗ licence'}</p>
+      )}
+      {setup?.errors?.length > 0 && <ul className="log bad" style={{ marginTop: 6 }}>{setup.errors.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {templates && (
+        <ul className="log" style={{ marginTop: 6 }}>
+          {templates.length === 0 && <li>No templates yet</li>}
+          {templates.map((t) => (
+            <li key={t.name} className={t.status === 'REJECTED' ? 'bad' : ''}>
+              {t.name}: {TPL_STATUS[t.status] || t.status}{t.category && t.category !== 'UTILITY' ? ` (${t.category.toLowerCase()})` : ''}{t.reason ? ` · ${t.reason}` : ''}
+            </li>
+          ))}
+          <li><button className="linkbtn" style={{ padding: 0, minHeight: 28 }} onClick={loadTemplates}>Refresh status</button></li>
+        </ul>
+      )}
+
+      <form onSubmit={save}>
+        <h3 style={{ marginTop: 18 }}>Automatic booking messages</h3>
+        <label className="check"><input type="checkbox" name="enabled" defaultChecked={!!a.enabled} /> Send booking messages automatically</label>
+        <p className="meta" style={{ margin: '4px 0 0' }}>
+          Uses your own wording when the customer wrote in the last 24 hours (free), otherwise the approved template
+          (Meta charges about ₹0.15 per message). Never at night, never twice.
+        </p>
+        {AUTO_ITEMS.map(([k, label, when]) => (
+          <label key={k} className="check"><input type="checkbox" name={k} defaultChecked={a[k] !== false} /> {label} <small className="meta">· {when}</small></label>
+        ))}
+        <label className="check"><input type="checkbox" name="bookingForm" defaultChecked={a.bookingForm !== false} /> New chats get the booking form with the welcome reply</label>
+        <div className="two">
+          <div><label htmlFor="alead">Reminders (hours before)</label><input id="alead" name="leadHours" type="number" min="1" max="12" defaultValue={a.leadHours ?? 3} /></div>
+          <div><label htmlFor="arev">Review request (hours after return)</label><input id="arev" name="reviewDelayHours" type="number" min="1" max="48" defaultValue={a.reviewDelayHours ?? 3} /></div>
+        </div>
+        <div className="btns"><button className="btn full">Save automatic messages</button></div>
+      </form>
+    </>
   );
 }
 
@@ -618,6 +729,12 @@ export function ChatSheet({ id, ctx }) {
         <button className="btn full" onClick={() => ctx.open({ type: 'booking', id: bookings[0].id })}>Open their booking</button>
       ) : (
         <button className="btn p full" onClick={() => ctx.open({ type: 'new', customerId: c.id })}>Create booking from this chat</button>
+      )}
+      {ctx.data.business.waCloud?.flows?.booking && (
+        <button className="btn wa full" style={{ marginTop: 8 }}
+          onClick={() => ctx.run(() => ctx.api.post('/whatsapp/booking-form', { customerId: c.id }), 'Booking form sent')}>
+          Send booking form (prices &amp; dates)
+        </button>
       )}
     </>
   );

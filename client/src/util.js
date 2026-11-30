@@ -19,6 +19,14 @@ export const TEMPLATES = {
   season: ['Next season offer', 'Hi {name}, planning another Goa trip? {business} has fresh rates for the season. Reply with your dates and we will keep a vehicle ready for you.'],
 };
 
+// Labels for every kind of message in a booking's history (incl. forms sent through the Cloud API).
+export const KIND_LABEL = {
+  ...Object.fromEntries(Object.entries(TEMPLATES).map(([k, v]) => [k, v[0]])),
+  verify: 'Licence details form',
+  booking_form: 'Booking form',
+};
+export const VIA_LABEL = { link: '', app: 'sent from PingZest', auto: 'sent automatically' };
+
 export const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
 export const num = (n) => Number(n || 0).toLocaleString('en-IN');
 export const fmt = (d) => new Date(d).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
